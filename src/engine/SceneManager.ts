@@ -1,0 +1,765 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { AudioManager } from '../audio/AudioManager';
+import { buildBoat3D, BoatMeshHandle, updateBoatVisuals } from '../boats/Boat3D';
+import { getBoatById } from '../data/boatsData';
+import { EXPLORATION_ZONES, FISHING_ZONES, LOCALITIES } from '../data/worldData';
+import { createInitialNpcFleet, stepNpcNavigation } from '../ai/npcNavigation';
+import { KNOTS_TO_UNITS_PER_SEC, PhysicsInput, sampleOceanHeight, stepBoatPhysics } from '../physics/boatPhysics';
+import { IslandEnvironment } from '../world/IslandEnvironment';
+import { OceanSystem } from '../ocean/OceanSystem';
+import { PortEnvironment } from '../ports/PortEnvironment';
+import { LightingSystem } from './LightingSystem';
+import { CameraController } from './CameraController';
+import {
+  BoatCustomization,
+  CameraMode,
+  CaptainRole,
+  GameScreenState,
+  GraphicsQuality,
+  Locality,
+  NpcBoatState,
+  PlayerBoatState,
+  WeatherLevel,
+  WeatherState,
+} from '../types/game';
+import {
+  createInitialWeather,
+  setWeatherLevelImmediate,
+  stepWeather,
+} from '../weather/weatherSystem';
+
+export interface ProjectedLabel {
+  id: string;
+  name: string;
+  subtitle: string;
+  role: CaptainRole | 'port';
+  x: number;
+  y: number;
+  distanceNm: number;
+}
+
+export interface HudTelemetrySnapshot {
+  speedKnots: number;
+  headingDeg: number;
+  fuel: number;
+  maxFuel: number;
+  hull: number;
+  maxHull: number;
+  throttle: number;
+  sailTrim: number;
+  isGrounded: boolean;
+  weather: WeatherState;
+  timeOfDayHours: number;
+  dayPhaseLabel: string;
+  isNight: boolean;
+  nearestPort: Locality | null;
+  nearestPortDistNm: number;
+  canDockPort: Locality | null;
+  activeFishingZone: { id: string; name: string; rareSpecies: string } | null;
+  activeExplorationZone: { id: string; name: string } | null;
+  nearbyCaptain: NpcBoatState | null;
+  playerX: number;
+  playerZ: number;
+  npcPositions: Array<{ id: string; x: number; z: number; role: CaptainRole; name: string }>;
+  projectedLabels: ProjectedLabel[];
+}
+
+export interface SceneCallbacks {
+  onHudUpdate: (snapshot: HudTelemetrySnapshot) => void;
+  onDistanceTravelled: (deltaNm: number) => void;
+  onNpcDockedPort: (npc: NpcBoatState, portId: string) => void;
+  onZoneDiscovered: (zoneId: string) => void;
+  onHullDestroyed: () => void;
+}
+
+const _projVec = new THREE.Vector3();
+
+function detectSoftwareGl(): boolean {
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export class SceneManager {
+  private readonly container: HTMLElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly isSoftwareGl: boolean;
+  private readonly ocean: OceanSystem;
+  private readonly islands: IslandEnvironment;
+  private readonly ports: PortEnvironment;
+  private readonly lighting: LightingSystem;
+  public readonly cameraController: CameraController;
+  public readonly audio: AudioManager;
+
+  private quality: GraphicsQuality;
+  private screenState: GameScreenState = 'title';
+  private playerBoatState: PlayerBoatState;
+  private playerMesh!: BoatMeshHandle;
+  private npcFleet: NpcBoatState[] = [];
+  private npcMeshes = new Map<string, BoatMeshHandle>();
+  private weatherState: WeatherState;
+  private timeOfDayHours: number;
+  private elapsedSec = 0;
+  private lastTimeMs = 0;
+  private frameId = 0;
+  private isDisposed = false;
+  private hudEmitAccum = 0;
+  private callbacks: SceneCallbacks;
+  private activeCustomization?: BoatCustomization;
+  private currentCargoWeightKg = 0;
+  private pendingDistanceNm = 0;
+
+  // Input state
+  private keys = new Set<string>();
+  private touchControls = { throttle: 0, rudder: 0, sailTrimDelta: 0 };
+
+  constructor(
+    container: HTMLElement,
+    initial: {
+      quality: GraphicsQuality;
+      boatId: string;
+      customization?: BoatCustomization;
+      playerPos: { x: number; z: number; heading: number; fuel: number; hull: number };
+      timeOfDayHours: number;
+      weatherLevel: WeatherLevel;
+    },
+    callbacks: SceneCallbacks
+  ) {
+    this.container = container;
+    this.quality = initial.quality;
+    this.callbacks = callbacks;
+    this.activeCustomization = initial.customization;
+    this.timeOfDayHours = initial.timeOfDayHours;
+    this.weatherState = createInitialWeather(initial.weatherLevel);
+    this.isSoftwareGl = detectSoftwareGl();
+
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, initial.quality === 'bas' ? 1 : 2)
+    );
+    this.renderer.setSize(width, height);
+    const enableShadows = !this.isSoftwareGl && initial.quality !== 'bas';
+    this.renderer.shadowMap.enabled = enableShadows;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.setAttribute('data-testid', 'totinav-webgl-canvas');
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+
+    // Studio environment reflection on GPU; skip costly PMREM bake on software GL for instant frame 0
+    if (!this.isSoftwareGl) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+    }
+
+    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.3, 1400);
+    this.cameraController = new CameraController(this.renderer.domElement);
+    this.audio = new AudioManager();
+
+    this.lighting = new LightingSystem(this.scene, initial.quality, enableShadows);
+    this.ocean = new OceanSystem(initial.quality);
+    this.scene.add(this.ocean.mesh);
+
+    this.islands = new IslandEnvironment(initial.quality, enableShadows);
+    this.scene.add(this.islands.group);
+
+    this.ports = new PortEnvironment(initial.quality, enableShadows);
+    this.scene.add(this.ports.group);
+
+    const spec = getBoatById(initial.boatId);
+    this.playerBoatState = {
+      boatId: spec.id,
+      x: initial.playerPos.x,
+      z: initial.playerPos.z,
+      vx: 0,
+      vz: 0,
+      heading: initial.playerPos.heading,
+      angularVelocity: 0,
+      throttle: 0,
+      rudder: 0,
+      sailTrim: spec.propulsion === 'sail' || spec.propulsion === 'hybrid' ? 0.75 : 0,
+      speedKnots: 0,
+      fuel: Math.min(spec.maxFuel, initial.playerPos.fuel),
+      hull: Math.min(spec.maxHull, Math.max(10, initial.playerPos.hull)),
+      pitch: 0,
+      roll: 0,
+      heave: 0,
+      isGrounded: false,
+    };
+
+    this.rebuildPlayerBoat(spec.id, initial.customization);
+    this.rebuildNpcFleet();
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.cameraController.updateTitleFlyover(this.camera, 0, 0.016);
+    this.bindEvents();
+    this.lastTimeMs = performance.now();
+    this.tick();
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.clearInputs);
+    document.addEventListener('visibilitychange', this.clearInputs);
+  }
+
+  private handleResize = (): void => {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    if (w <= 0 || h <= 0) return;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    // Ignore typing in input fields
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    this.keys.add(e.code);
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  public clearInputs = (): void => {
+    this.keys.clear();
+    this.touchControls = { throttle: 0, rudder: 0, sailTrimDelta: 0 };
+  };
+
+  public setTouchControls(throttle: number, rudder: number, sailTrimDelta = 0): void {
+    this.touchControls.throttle = throttle;
+    this.touchControls.rudder = rudder;
+    this.touchControls.sailTrimDelta = sailTrimDelta;
+  }
+
+  public setScreenState(next: GameScreenState): void {
+    const prev = this.screenState;
+    this.screenState = next;
+    if (next === 'playing' && prev === 'title') {
+      this.cameraController.snapToGameplay(this.camera, {
+        x: this.playerBoatState.x,
+        y: this.playerBoatState.heave,
+        z: this.playerBoatState.z,
+        heading: this.playerBoatState.heading,
+      });
+    }
+    if (next !== 'playing') {
+      this.clearInputs();
+    }
+  }
+
+  public setCallbacks(cb: SceneCallbacks): void {
+    this.callbacks = cb;
+  }
+
+  public setCargoWeight(weightKg: number): void {
+    this.currentCargoWeightKg = weightKg;
+  }
+
+  public setCameraMode(mode: CameraMode): void {
+    this.cameraController.setMode(mode);
+  }
+
+  public setWeatherLevel(level: WeatherLevel): void {
+    this.weatherState = setWeatherLevelImmediate(this.weatherState, level);
+  }
+
+  public setTimeOfDay(hours: number): void {
+    this.timeOfDayHours = ((hours % 24) + 24) % 24;
+  }
+
+  public setQuality(quality: GraphicsQuality): void {
+    this.quality = quality;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, quality === 'bas' ? 1 : 2)
+    );
+    this.rebuildNpcFleet();
+  }
+
+  public rebuildPlayerBoat(boatId: string, customization?: BoatCustomization): void {
+    if (this.playerMesh) {
+      this.scene.remove(this.playerMesh.root);
+    }
+    this.activeCustomization = customization;
+    const spec = getBoatById(boatId);
+    const enableShadows = !this.isSoftwareGl && this.quality !== 'bas';
+    this.playerMesh = buildBoat3D(spec, customization, enableShadows);
+    this.scene.add(this.playerMesh.root);
+
+    this.playerBoatState.boatId = spec.id;
+    this.playerBoatState.fuel = Math.min(spec.maxFuel, this.playerBoatState.fuel || spec.maxFuel);
+    this.playerBoatState.hull = Math.min(spec.maxHull, this.playerBoatState.hull || spec.maxHull);
+    if (spec.propulsion === 'sail' || spec.propulsion === 'hybrid') {
+      this.playerBoatState.sailTrim = Math.max(0.6, this.playerBoatState.sailTrim);
+    }
+  }
+
+  public refuelAndRepair(refuel: boolean, repair: boolean): void {
+    const spec = getBoatById(this.playerBoatState.boatId);
+    if (refuel) this.playerBoatState.fuel = spec.maxFuel;
+    if (repair) this.playerBoatState.hull = spec.maxHull;
+  }
+
+  public teleportToPort(portId: string): void {
+    const port = LOCALITIES.find((l) => l.id === portId);
+    if (!port) return;
+    const outX = Math.sin(port.harborAngle) * 16;
+    const outZ = -Math.cos(port.harborAngle) * 16;
+    this.playerBoatState.x = port.x + outX;
+    this.playerBoatState.z = port.z + outZ;
+    this.playerBoatState.vx = 0;
+    this.playerBoatState.vz = 0;
+    this.playerBoatState.throttle = 0;
+    this.playerBoatState.heading = port.harborAngle;
+    this.cameraController.snapToGameplay(this.camera, {
+      x: this.playerBoatState.x,
+      y: 0,
+      z: this.playerBoatState.z,
+      heading: this.playerBoatState.heading,
+    });
+  }
+
+  public setSailTrimDirect(val: number): void {
+    this.playerBoatState.sailTrim = Math.max(0, Math.min(1, val));
+  }
+
+  public setThrottleDirect(val: number): void {
+    this.playerBoatState.throttle = Math.max(-0.45, Math.min(1, val));
+  }
+
+  public getPlayerSnapshot(): { x: number; z: number; heading: number; fuel: number; hull: number } {
+    return {
+      x: this.playerBoatState.x,
+      z: this.playerBoatState.z,
+      heading: this.playerBoatState.heading,
+      fuel: this.playerBoatState.fuel,
+      hull: this.playerBoatState.hull,
+    };
+  }
+
+  public getWeatherLevel(): WeatherLevel {
+    return this.weatherState.level;
+  }
+
+  public getTimeOfDay(): number {
+    return this.timeOfDayHours;
+  }
+
+  private rebuildNpcFleet(): void {
+    for (const handle of this.npcMeshes.values()) {
+      this.scene.remove(handle.root);
+    }
+    this.npcMeshes.clear();
+
+    this.npcFleet = createInitialNpcFleet(this.quality);
+    const enableShadows = !this.isSoftwareGl && this.quality !== 'bas';
+    for (const npc of this.npcFleet) {
+      const spec = getBoatById(npc.captain.boatId);
+      const handle = buildBoat3D(
+        spec,
+        { hullColor: npc.captain.hullColor, trimColor: npc.captain.trimColor },
+        enableShadows
+      );
+      this.scene.add(handle.root);
+      this.npcMeshes.set(npc.id, handle);
+    }
+  }
+
+  private gatherInput(): PhysicsInput {
+    let throttleDelta = this.touchControls.throttle;
+    let rudder = this.touchControls.rudder;
+    let sailTrimDelta = this.touchControls.sailTrimDelta;
+
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) throttleDelta += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) throttleDelta -= 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) rudder -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) rudder += 1;
+    if (this.keys.has('KeyQ') || this.keys.has('BracketRight')) sailTrimDelta += 1;
+    if (this.keys.has('KeyZ') || this.keys.has('BracketLeft')) sailTrimDelta -= 1;
+
+    // For pure sailboats, W/Up also raises sail trim and S/Down lowers sail trim!
+    const spec = getBoatById(this.playerBoatState.boatId);
+    if (spec.propulsion === 'sail') {
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) sailTrimDelta += 0.9;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) sailTrimDelta -= 0.9;
+    }
+
+    if (this.keys.has('Space')) {
+      // Quick brake / drop anchor trim
+      this.playerBoatState.throttle *= 0.85;
+      this.playerBoatState.vx *= 0.94;
+      this.playerBoatState.vz *= 0.94;
+    }
+
+    return {
+      throttleDelta: Math.max(-1, Math.min(1, throttleDelta)),
+      rudder: Math.max(-1, Math.min(1, rudder)),
+      sailTrimDelta: Math.max(-1, Math.min(1, sailTrimDelta)),
+      cargoWeightKg: this.currentCargoWeightKg,
+    };
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.isDisposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick = (): void => {
+    if (this.isDisposed) return;
+
+    const nowMs = performance.now();
+    const rawDt = (nowMs - this.lastTimeMs) / 1000;
+    this.lastTimeMs = nowMs;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    const isPaused = this.screenState === 'paused' || this.screenState === 'port' || this.screenState === 'gameover';
+    if (!isPaused) {
+      this.elapsedSec += dt;
+      // Gentle 24-hour cycle (~12 minutes per full 24h cycle)
+      this.timeOfDayHours = (this.timeOfDayHours + dt * (24 / 720)) % 24;
+      this.weatherState = stepWeather(this.weatherState, dt, this.elapsedSec);
+    }
+
+    const dayParams = this.lighting.update(dt, this.timeOfDayHours, this.weatherState, {
+      x: this.playerBoatState.x,
+      z: this.playerBoatState.z,
+    });
+    this.scene.environmentIntensity = dayParams.isNight
+      ? 0.14
+      : dayParams.phaseLabel === 'Aube' || dayParams.phaseLabel === 'Crépuscule'
+        ? 0.48
+        : 0.85;
+
+    this.ocean.update(
+      this.elapsedSec,
+      this.weatherState.waveHeight,
+      this.lighting.sunDir,
+      this.lighting.sunColor,
+      this.lighting.skyColor,
+      this.lighting.fogColor,
+      0.0011 + this.weatherState.fogDensity * 0.0034 + (dayParams.isNight ? 0.001 : 0),
+      dayParams.isNight
+    );
+    this.islands.update(this.elapsedSec, this.weatherState.waveHeight);
+    this.ports.update(this.elapsedSec, this.weatherState.waveHeight, dayParams.harborLightsIntensity);
+
+    // Step player & NPCs when not paused
+    const spec = getBoatById(this.playerBoatState.boatId);
+    if (!isPaused) {
+      if (this.screenState === 'playing') {
+        const prevX = this.playerBoatState.x;
+        const prevZ = this.playerBoatState.z;
+        const input = this.gatherInput();
+        this.playerBoatState = stepBoatPhysics(
+          this.playerBoatState,
+          spec,
+          this.weatherState,
+          input,
+          dt,
+          this.elapsedSec
+        );
+        const stepDist = Math.hypot(this.playerBoatState.x - prevX, this.playerBoatState.z - prevZ);
+        if (stepDist > 0.002) {
+          this.pendingDistanceNm += stepDist * 0.025;
+        }
+        if (this.playerBoatState.hull <= 0) {
+          this.callbacks.onHullDestroyed();
+        }
+      } else {
+        // Gentle idle bob on title screen
+        this.playerBoatState.heave = sampleOceanHeight(
+          this.playerBoatState.x,
+          this.playerBoatState.z,
+          this.elapsedSec,
+          this.weatherState.waveHeight
+        );
+      }
+
+      // Autonomous NPC traffic ALWAYS sails in both Title and Playing modes!
+      stepNpcNavigation(
+        this.npcFleet,
+        { x: this.playerBoatState.x, z: this.playerBoatState.z },
+        this.weatherState,
+        dt,
+        this.elapsedSec,
+        (npc, portId) => this.callbacks.onNpcDockedPort(npc, portId)
+      );
+    }
+
+    // Sync player 3D mesh
+    this.playerMesh.root.position.set(this.playerBoatState.x, this.playerBoatState.heave, this.playerBoatState.z);
+    this.playerMesh.root.rotation.y = -this.playerBoatState.heading;
+    this.playerMesh.hullGroup.rotation.x = this.playerBoatState.pitch;
+    this.playerMesh.hullGroup.rotation.z = this.playerBoatState.roll;
+    updateBoatVisuals(
+      this.playerMesh,
+      this.playerBoatState.speedKnots / spec.maxSpeedKnots,
+      this.playerBoatState.sailTrim,
+      this.weatherState.windAngle,
+      this.playerBoatState.heading,
+      dayParams.isNight,
+      this.elapsedSec
+    );
+
+    // Sync NPC 3D meshes
+    for (const npc of this.npcFleet) {
+      const mesh = this.npcMeshes.get(npc.id);
+      if (!mesh) continue;
+      const npcY = npc.simplifiedFar
+        ? 0
+        : sampleOceanHeight(npc.x, npc.z, this.elapsedSec, this.weatherState.waveHeight);
+      mesh.root.position.set(npc.x, npcY, npc.z);
+      mesh.root.rotation.y = -npc.heading;
+      mesh.hullGroup.rotation.x = npc.pitch;
+      mesh.hullGroup.rotation.z = npc.roll;
+      const npcSpec = getBoatById(npc.captain.boatId);
+      updateBoatVisuals(
+        mesh,
+        npc.speed / (npcSpec.maxSpeedKnots * KNOTS_TO_UNITS_PER_SEC),
+        0.85,
+        this.weatherState.windAngle,
+        npc.heading,
+        dayParams.isNight,
+        this.elapsedSec
+      );
+    }
+
+    // Update Camera
+    if (this.screenState === 'title') {
+      this.cameraController.updateTitleFlyover(this.camera, this.elapsedSec, dt);
+    } else {
+      this.cameraController.updateGameplay(
+        this.camera,
+        {
+          x: this.playerBoatState.x,
+          y: this.playerBoatState.heave,
+          z: this.playerBoatState.z,
+          heading: this.playerBoatState.heading,
+          lengthMeters: spec.lengthMeters,
+          speedKnots: this.playerBoatState.speedKnots,
+        },
+        dt
+      );
+    }
+
+    // Update audio
+    this.audio.update(
+      dt,
+      this.playerBoatState.throttle,
+      spec.enginePower > 0,
+      this.playerBoatState.speedKnots,
+      this.weatherState.level,
+      this.weatherState.rainIntensity,
+      this.screenState === 'playing'
+    );
+
+    // Render frame
+    this.renderer.render(this.scene, this.camera);
+
+    // Emit HUD snapshot at ~8 Hz to decouple React from 60Hz loop
+    this.hudEmitAccum += dt;
+    if (this.hudEmitAccum >= 0.12) {
+      this.hudEmitAccum = 0;
+      if (this.pendingDistanceNm > 0) {
+        this.callbacks.onDistanceTravelled(this.pendingDistanceNm);
+        this.pendingDistanceNm = 0;
+      }
+      this.emitHudSnapshot(dayParams);
+    }
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  private emitHudSnapshot(dayParams: { phaseLabel: string; isNight: boolean }): void {
+    const spec = getBoatById(this.playerBoatState.boatId);
+    const px = this.playerBoatState.x;
+    const pz = this.playerBoatState.z;
+
+    let nearestPort: Locality | null = null;
+    let nearestPortDist = Infinity;
+    let canDockPort: Locality | null = null;
+
+    for (const port of LOCALITIES) {
+      const d = Math.hypot(port.x - px, port.z - pz);
+      if (d < nearestPortDist) {
+        nearestPortDist = d;
+        nearestPort = port;
+      }
+      if (d <= port.dockRadius + 6) {
+        canDockPort = port;
+      }
+    }
+
+    const activeFishing = FISHING_ZONES.find((f) => Math.hypot(f.x - px, f.z - pz) <= f.radius) || null;
+    const activeExp = EXPLORATION_ZONES.find((z) => Math.hypot(z.x - px, z.z - pz) <= z.radius) || null;
+    if (activeExp && this.screenState === 'playing') {
+      this.callbacks.onZoneDiscovered(activeExp.id);
+    }
+
+    let nearbyCaptain: NpcBoatState | null = null;
+    let minCapDist = 36;
+    for (const npc of this.npcFleet) {
+      const d = Math.hypot(npc.x - px, npc.z - pz);
+      if (d < minCapDist) {
+        minCapDist = d;
+        nearbyCaptain = npc;
+      }
+    }
+
+    // Project 3D labels for nearby NPCs, SuperStars & Ports (with strict v.z >= -1 && v.z <= 1 guard)
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const projectedLabels: ProjectedLabel[] = [];
+
+    for (const npc of this.npcFleet) {
+      const d = Math.hypot(npc.x - px, npc.z - pz);
+      const maxRange = npc.captain.role === 'superstar' ? 190 : 125;
+      if (d > maxRange) continue;
+      _projVec.set(npc.x, 5.2, npc.z);
+      _projVec.project(this.camera);
+      if (_projVec.z >= -1 && _projVec.z <= 1) {
+        const sx = ((_projVec.x + 1) / 2) * w;
+        const sy = ((-_projVec.y + 1) / 2) * h;
+        if (sx > 40 && sx < w - 40 && sy > 40 && sy < h - 80) {
+          projectedLabels.push({
+            id: npc.id,
+            name: npc.captain.name,
+            subtitle: npc.captain.role === 'superstar' ? 'SuperStar' : npc.captain.title,
+            role: npc.captain.role,
+            x: sx,
+            y: sy,
+            distanceNm: Number((d * 0.025).toFixed(1)),
+          });
+        }
+      }
+    }
+
+    for (const port of LOCALITIES) {
+      const d = Math.hypot(port.x - px, port.z - pz);
+      if (d > 210) continue;
+      _projVec.set(port.x, 9.5, port.z);
+      _projVec.project(this.camera);
+      if (_projVec.z >= -1 && _projVec.z <= 1) {
+        const sx = ((_projVec.x + 1) / 2) * w;
+        const sy = ((-_projVec.y + 1) / 2) * h;
+        if (sx > 50 && sx < w - 50 && sy > 50 && sy < h - 90) {
+          projectedLabels.push({
+            id: port.id,
+            name: port.name,
+            subtitle: port.island,
+            role: 'port',
+            x: sx,
+            y: sy,
+            distanceNm: Number((d * 0.025).toFixed(1)),
+          });
+        }
+      }
+    }
+
+    const headingDeg = (((Math.round((this.playerBoatState.heading * 180) / Math.PI) % 360) + 360) % 360);
+
+    this.callbacks.onHudUpdate({
+      speedKnots: this.playerBoatState.speedKnots,
+      headingDeg,
+      fuel: this.playerBoatState.fuel,
+      maxFuel: spec.maxFuel,
+      hull: this.playerBoatState.hull,
+      maxHull: spec.maxHull,
+      throttle: this.playerBoatState.throttle,
+      sailTrim: this.playerBoatState.sailTrim,
+      isGrounded: this.playerBoatState.isGrounded,
+      weather: { ...this.weatherState },
+      timeOfDayHours: this.timeOfDayHours,
+      dayPhaseLabel: dayParams.phaseLabel,
+      isNight: dayParams.isNight,
+      nearestPort,
+      nearestPortDistNm: Number((nearestPortDist * 0.025).toFixed(1)),
+      canDockPort,
+      activeFishingZone: activeFishing
+        ? { id: activeFishing.id, name: activeFishing.name, rareSpecies: activeFishing.rareSpecies }
+        : null,
+      activeExplorationZone: activeExp ? { id: activeExp.id, name: activeExp.name } : null,
+      nearbyCaptain,
+      playerX: px,
+      playerZ: pz,
+      npcPositions: this.npcFleet.map((n) => ({
+        id: n.id,
+        x: n.x,
+        z: n.z,
+        role: n.captain.role,
+        name: n.captain.name,
+      })),
+      projectedLabels: projectedLabels.slice(0, 8),
+    });
+  }
+
+  public dispose(): void {
+    this.isDisposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.clearInputs);
+    document.removeEventListener('visibilitychange', this.clearInputs);
+
+    this.cameraController.dispose();
+    this.audio.dispose();
+    this.ocean.dispose();
+    this.islands.dispose();
+    this.ports.dispose();
+    this.lighting.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

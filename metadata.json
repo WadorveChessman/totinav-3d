@@ -1,0 +1,6 @@
+{
+  "name": "TÒTINAV 6.6.6 — Wout Lanmè Tòti a",
+  "description": "Simulation maritime 3D haïtienne entre l'Île de la Tortue et la Grande Terre — navigation, commerce, exploration, sauvetage et circulation autonome de navires. Développé par ING. Worvensky-Wadson PIERRE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

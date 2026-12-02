@@ -1,0 +1,233 @@
+import React, { useRef } from 'react';
+import { Award, BookOpen, Download, RotateCcw, Upload, X } from 'lucide-react';
+import { getBoatById } from '../data/boatsData';
+import { CAREER_MEDALS, CAREER_RANKS, getRankForRep } from '../data/economyData';
+import { LOCALITIES } from '../data/worldData';
+import { PlayerCareerState } from '../types/game';
+
+interface PassportModalProps {
+  career: PlayerCareerState;
+  onClose: () => void;
+  onExportSave: () => void;
+  onImportSaveFile: (file: File) => void;
+  onResetSave: () => void;
+  onUpdateCaptainName: (name: string) => void;
+}
+
+export const PassportModal: React.FC<PassportModalProps> = ({
+  career,
+  onClose,
+  onExportSave,
+  onImportSaveFile,
+  onResetSave,
+  onUpdateCaptainName,
+}) => {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const rank = getRankForRep(career.reputation);
+  const nextRank = CAREER_RANKS.find((r) => r.level === rank.level + 1);
+  const activeBoat = getBoatById(career.activeBoatId);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-6">
+      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl border border-sky-400/30 bg-[#071a2b] text-slate-100 shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700/70 bg-[#051422]">
+          <div className="flex items-center gap-3">
+            <BookOpen className="w-5 h-5 text-amber-300" />
+            <div>
+              <h2 className="font-display text-xl font-bold text-white">Passeport Maritime &amp; Carrière</h2>
+              <div className="text-xs text-slate-400">
+                Rang {rank.level}/7 : <span className="text-amber-300 font-semibold">{rank.title}</span>
+                {nextRank ? ` · Prochain rang à ${nextRank.minRep} Rép.` : ' · Rang maximal atteint'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fermer le passeport maritime"
+            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5 totinav-scroll space-y-6">
+          {/* Captain Identity & Career KPIs */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4">
+              <label className="block text-xs text-slate-400 mb-1">Nom du Capitaine</label>
+              <input
+                type="text"
+                maxLength={24}
+                value={career.captainName}
+                onChange={(e) => onUpdateCaptainName(e.target.value)}
+                className="w-full rounded-lg border border-slate-600 bg-[#051422] px-3 py-1.5 text-sm font-semibold text-white"
+              />
+              <div className="mt-2 text-xs text-slate-300">
+                Navire amiral : <strong className="text-sky-200">{activeBoat.name}</strong>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4 grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <div className="text-slate-400">Distance</div>
+                <div className="font-mono-tabular text-base font-bold text-white">{career.totalDistanceNm.toFixed(1)} MN</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Réputation</div>
+                <div className="font-mono-tabular text-base font-bold text-amber-300">{career.reputation}</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Missions</div>
+                <div className="font-mono-tabular text-base font-bold text-emerald-300">{career.completedMissionsCount}</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Sauvetages</div>
+                <div className="font-mono-tabular text-base font-bold text-sky-300">{career.rescuesCount}</div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4 grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <div className="text-slate-400">Ports visités</div>
+                <div className="font-mono-tabular text-base font-bold text-white">{career.visitedPortIds.length} / 12</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Flotte</div>
+                <div className="font-mono-tabular text-base font-bold text-white">{career.ownedBoatIds.length} / 13</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Pêche totale</div>
+                <div className="font-mono-tabular text-base font-bold text-teal-300">{career.fishCaughtKg} kg</div>
+              </div>
+              <div>
+                <div className="text-slate-400">Bénéfice net</div>
+                <div className="font-mono-tabular text-base font-bold text-amber-300">
+                  {(career.totalProfitGourdes - career.totalLossGourdes).toLocaleString('fr-FR')}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 9 Official Medals */}
+          <div>
+            <h3 className="text-sm font-semibold text-amber-300 mb-2.5 flex items-center gap-2">
+              <Award className="w-4 h-4" />
+              Médailles &amp; Trophées ({career.earnedMedalIds.length} / 9)
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {CAREER_MEDALS.map((m) => {
+                const unlocked = career.earnedMedalIds.includes(m.id);
+                return (
+                  <div
+                    key={m.id}
+                    className={`rounded-xl border p-3 text-xs ${
+                      unlocked
+                        ? 'border-amber-400/50 bg-[#17212b] text-slate-100'
+                        : 'border-slate-800 bg-[#061522] text-slate-500'
+                    }`}
+                  >
+                    <div className="font-semibold text-sm flex items-center justify-between">
+                      <span className={unlocked ? 'text-amber-300' : 'text-slate-400'}>{m.name}</span>
+                      <span>{unlocked ? 'Obtenue' : 'Verrouillée'}</span>
+                    </div>
+                    <p className="mt-1">{m.description}</p>
+                    <div className="mt-1.5 text-[11px] opacity-80">{m.conditionText}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Visited Ports Progress */}
+          <div>
+            <h3 className="text-sm font-semibold text-sky-200 mb-2">Tampons des 12 Ports</h3>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {LOCALITIES.map((l) => {
+                const visited = career.visitedPortIds.includes(l.id);
+                return (
+                  <span
+                    key={l.id}
+                    className={`px-2.5 py-1 rounded-md border ${
+                      visited
+                        ? 'border-emerald-400/40 bg-emerald-950/50 text-emerald-200'
+                        : 'border-slate-700 bg-slate-900/50 text-slate-500'
+                    }`}
+                  >
+                    {l.name}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Voyage Logbook */}
+          <div>
+            <h3 className="text-sm font-semibold text-sky-200 mb-2">Carnet de Navigation</h3>
+            <div className="rounded-xl border border-slate-700/70 bg-[#051422] divide-y divide-slate-800/70 max-h-44 overflow-y-auto totinav-scroll">
+              {career.logbook.slice(0, 20).map((entry) => (
+                <div key={entry.id} className="px-3.5 py-2 text-xs flex items-center justify-between gap-3">
+                  <span className="text-slate-200">{entry.summary}</span>
+                  {entry.gourdesDelta !== undefined && (
+                    <span
+                      className={`font-mono-tabular whitespace-nowrap ${
+                        entry.gourdesDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                    >
+                      {entry.gourdesDelta >= 0 ? '+' : ''}
+                      {entry.gourdesDelta} HTG
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Save Export / Import / Reset */}
+          <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-300">
+              Sauvegarde locale automatique active (compatibilité &amp; migration TÒTINAV 6.6.6).
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onExportSave}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Exporter JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Importer JSON
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) onImportSaveFile(f);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={onResetSave}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 text-xs font-semibold cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Nouvelle carrière
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

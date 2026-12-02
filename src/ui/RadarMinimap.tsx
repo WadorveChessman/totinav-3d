@@ -1,0 +1,136 @@
+import React from 'react';
+import { EXPLORATION_ZONES, FISHING_ZONES, LOCALITIES, REEF_HAZARDS } from '../data/worldData';
+import { CaptainRole, Mission } from '../types/game';
+
+interface RadarMinimapProps {
+  playerX: number;
+  playerZ: number;
+  headingDeg: number;
+  npcPositions: Array<{ id: string; x: number; z: number; role: CaptainRole; name: string }>;
+  activeMissions: Mission[];
+  size?: number;
+}
+
+export const RadarMinimap: React.FC<RadarMinimapProps> = ({
+  playerX,
+  playerZ,
+  headingDeg,
+  npcPositions,
+  activeMissions,
+  size = 156,
+}) => {
+  // World bounds: X [-420..560], Z [-240..220]
+  const mapX = (wx: number) => ((wx + 420) / 980) * size;
+  const mapY = (wz: number) => ((wz + 240) / 460) * size;
+
+  const px = mapX(playerX);
+  const py = mapY(playerZ);
+
+  return (
+    <div
+      className="rounded-xl border border-sky-400/30 bg-[#051828]/90 p-1.5 shadow-lg pointer-events-auto"
+      aria-label="Carte radar maritime de TÒTINAV"
+    >
+      <svg width={size} height={Math.round(size * 0.62)} viewBox={`0 0 ${size} ${size * 0.62}`} className="block rounded-lg bg-[#07263f]">
+        {/* Approximate Île de la Tortue silhouette */}
+        <ellipse
+          cx={mapX(0)}
+          cy={mapY(-112) * 0.62}
+          rx={size * 0.17}
+          ry={size * 0.065}
+          fill="#1f5c43"
+          opacity="0.85"
+        />
+        {/* Approximate Grande Terre southern coastline */}
+        <path
+          d={`M 0 ${size * 0.62} L 0 ${mapY(105) * 0.62} Q ${size * 0.4} ${mapY(75) * 0.62} ${size} ${mapY(155) * 0.62} L ${size} ${size * 0.62} Z`}
+          fill="#24523b"
+          opacity="0.85"
+        />
+
+        {/* Reef hazards */}
+        {REEF_HAZARDS.map((r) => (
+          <circle
+            key={r.id}
+            cx={mapX(r.x)}
+            cy={mapY(r.z) * 0.62}
+            r={2}
+            fill={r.isSandbar ? '#fbbf24' : '#f87171'}
+            opacity="0.7"
+          />
+        ))}
+
+        {/* Fishing & Exploration zones */}
+        {FISHING_ZONES.map((f) => (
+          <circle
+            key={f.id}
+            cx={mapX(f.x)}
+            cy={mapY(f.z) * 0.62}
+            r={3}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="0.9"
+            opacity="0.75"
+          />
+        ))}
+        {EXPLORATION_ZONES.map((e) => (
+          <circle
+            key={e.id}
+            cx={mapX(e.x)}
+            cy={mapY(e.z) * 0.62}
+            r={2.5}
+            fill="none"
+            stroke="#fbbf24"
+            strokeWidth="0.9"
+          />
+        ))}
+
+        {/* 12 Ports */}
+        {LOCALITIES.map((port) => (
+          <g key={port.id}>
+            <circle cx={mapX(port.x)} cy={mapY(port.z) * 0.62} r={2.3} fill="#e2e8f0" />
+          </g>
+        ))}
+
+        {/* Active Mission Targets */}
+        {activeMissions.map((m) => {
+          const targetPort = m.targetPortId ? LOCALITIES.find((l) => l.id === m.targetPortId) : null;
+          const tx = targetPort ? targetPort.x : m.targetCoords?.x;
+          const tz = targetPort ? targetPort.z : m.targetCoords?.z;
+          if (tx === undefined || tz === undefined) return null;
+          return (
+            <circle
+              key={m.id}
+              cx={mapX(tx)}
+              cy={mapY(tz) * 0.62}
+              r={4.2}
+              fill="none"
+              stroke="#f59e0b"
+              strokeWidth="1.5"
+            />
+          );
+        })}
+
+        {/* Live NPC & SuperStar Boats */}
+        {npcPositions.map((n) => (
+          <circle
+            key={n.id}
+            cx={mapX(n.x)}
+            cy={mapY(n.z) * 0.62}
+            r={n.role === 'superstar' ? 2.6 : 1.9}
+            fill={n.role === 'superstar' ? '#fbbf24' : n.role === 'experienced' ? '#2dd4bf' : '#93c5fd'}
+          />
+        ))}
+
+        {/* Player Vessel Heading Triangle */}
+        <g transform={`translate(${px}, ${py * 0.62}) rotate(${headingDeg})`}>
+          <polygon points="0,-5 3.5,4 -3.5,4" fill="#ffffff" stroke="#0284c7" strokeWidth="1" />
+        </g>
+      </svg>
+      <div className="mt-1 flex items-center justify-between px-1 text-[10px] text-slate-300">
+        <span>Canal de la Tortue</span>
+        <span className="text-amber-300">{npcPositions.length} navires</span>
+      </div>
+    </div>
+  );
+};
