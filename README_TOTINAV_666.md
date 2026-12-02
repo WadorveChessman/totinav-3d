@@ -1,4 +1,4 @@
-# TÒTINAV 6.6.6 — Wout Lanmè Tòti a
+# TÒTINAV 6.6.6 — Wout Lanmè Latòti a
 
 **Créateur :** ING. Worvensky-Wadson PIERRE  
 **Slogan :** *« Chak vwayaj gen yon istwa, chak kapitèn gen yon misyon. »*
