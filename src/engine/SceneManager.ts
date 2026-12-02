@@ -94,7 +94,7 @@ const _projVec = new THREE.Vector3();
 function detectSoftwareGl(): boolean {
   try {
     const c = document.createElement('canvas');
-    const gl = c.getContext('webgl2');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
     if (!gl) return true;
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
@@ -570,7 +570,11 @@ export class SceneManager {
   }
 
   private afterDraw(cb: () => void): void {
-    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext | null;
+    if (!gl || typeof gl.fenceSync !== 'function') {
+      this.frameId = requestAnimationFrame(cb);
+      return;
+    }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
     const poll = () => {

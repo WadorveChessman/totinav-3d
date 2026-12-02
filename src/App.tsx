@@ -143,6 +143,7 @@ export default function App() {
     createVhfEntry('Station Port-de-Paix', 'Canal 16 actif sur tout le Canal de la Tortue.', false, 'CH 16 · Veille'),
   ]);
   const [shipwreckReport, setShipwreckReport] = useState<ShipwreckReport | null>(null);
+  const [webglError, setWebglError] = useState<string | null>(null);
 
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<SceneManager | null>(null);
@@ -258,7 +259,9 @@ export default function App() {
     const container = canvasMountRef.current;
     if (!container) return;
 
-    const mgr = new SceneManager(
+    let mgr: SceneManager;
+    try {
+      mgr = new SceneManager(
       container,
       {
         quality: initialSave.graphicsQuality,
@@ -452,7 +455,11 @@ export default function App() {
           saveGameNow(nextCareer);
         },
       }
-    );
+      );
+    } catch (err) {
+      setWebglError(err instanceof Error ? err.message : 'Contexte WebGL indisponible.');
+      return;
+    }
 
     sceneRef.current = mgr;
     if (initialSave.activeDistress && initialSave.activeDistress.phase !== 'resolved' && initialSave.activeDistress.phase !== 'failed') {
@@ -1269,6 +1276,22 @@ export default function App() {
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 
       <OfflineIndicator />
+
+      {webglError && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#061826]/95 p-6 text-slate-100">
+          <div className="max-w-md rounded-2xl border border-amber-400/40 bg-[#092136] p-6 space-y-3 text-center">
+            <h1 className="font-display text-xl font-bold text-amber-300">
+              TÒTINAV 6.6.6 — Rendu 3D indisponible
+            </h1>
+            <p className="text-sm text-slate-200">
+              Votre navigateur mobile n’a pas pu initialiser WebGL ({webglError}).
+            </p>
+            <p className="text-xs text-slate-400">
+              Activez l’accélération matérielle ou ouvrez le jeu dans Chrome / Safari à jour.
+            </p>
+          </div>
+        </div>
+      )}
 
       {screenState === 'title' && (
         <TitleScreen
