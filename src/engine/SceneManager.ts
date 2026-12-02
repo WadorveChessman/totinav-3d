@@ -12,9 +12,11 @@ import { PortEnvironment } from '../ports/PortEnvironment';
 import { LightingSystem } from './LightingSystem';
 import { CameraController } from './CameraController';
 import {
+  ActiveIncident,
   BoatCustomization,
   CameraMode,
   CaptainRole,
+  DistressEvent,
   GameScreenState,
   GraphicsQuality,
   Locality,
@@ -48,6 +50,8 @@ export interface HudTelemetrySnapshot {
   maxHull: number;
   throttle: number;
   sailTrim: number;
+  sailSheetAngle: number;
+  isBraking: boolean;
   isGrounded: boolean;
   weather: WeatherState;
   timeOfDayHours: number;
@@ -59,9 +63,18 @@ export interface HudTelemetrySnapshot {
   activeFishingZone: { id: string; name: string; rareSpecies: string } | null;
   activeExplorationZone: { id: string; name: string } | null;
   nearbyCaptain: NpcBoatState | null;
+  isTowingNpcId: string | null;
+  nearDistressedNpc: { npcId: string; x: number; z: number; distanceNm: number } | null;
   playerX: number;
   playerZ: number;
-  npcPositions: Array<{ id: string; x: number; z: number; role: CaptainRole; name: string }>;
+  npcPositions: Array<{
+    id: string;
+    x: number;
+    z: number;
+    role: CaptainRole;
+    name: string;
+    state: NpcBoatState['state'];
+  }>;
   projectedLabels: ProjectedLabel[];
 }
 
@@ -71,6 +84,9 @@ export interface SceneCallbacks {
   onNpcDockedPort: (npc: NpcBoatState, portId: string) => void;
   onZoneDiscovered: (zoneId: string) => void;
   onHullDestroyed: () => void;
+  onPlayerNpcCollision?: (npc: NpcBoatState) => void;
+  onNpcArrivedRescueTarget?: (rescuer: NpcBoatState) => void;
+  onNpcCompletedTowPort?: (rescuer: NpcBoatState, portId: string) => void;
 }
 
 const _projVec = new THREE.Vector3();
@@ -120,10 +136,14 @@ export class SceneManager {
   private activeCustomization?: BoatCustomization;
   private currentCargoWeightKg = 0;
   private pendingDistanceNm = 0;
+  private activeIncident: ActiveIncident | null = null;
+  private playerTowingNpcId: string | null = null;
+  private collisionCooldownSec = 0;
 
   // Input state
   private keys = new Set<string>();
-  private touchControls = { throttle: 0, rudder: 0, sailTrimDelta: 0 };
+  private keyChars = new Set<string>();
+  private touchControls = { throttle: 0, rudder: 0, sailTrimDelta: 0, brake: false, sailSheetDelta: 0 };
 
   constructor(
     container: HTMLElement,
@@ -203,6 +223,7 @@ export class SceneManager {
       throttle: 0,
       rudder: 0,
       sailTrim: spec.propulsion === 'sail' || spec.propulsion === 'hybrid' ? 0.75 : 0,
+      sailSheetAngle: 0,
       speedKnots: 0,
       fuel: Math.min(spec.maxFuel, initial.playerPos.fuel),
       hull: Math.min(spec.maxHull, Math.max(10, initial.playerPos.hull)),
@@ -247,21 +268,32 @@ export class SceneManager {
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     this.keys.add(e.code);
+    if (e.key) this.keyChars.add(e.key.toLowerCase());
   };
 
   private handleKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (e.key) this.keyChars.delete(e.key.toLowerCase());
   };
 
   public clearInputs = (): void => {
     this.keys.clear();
-    this.touchControls = { throttle: 0, rudder: 0, sailTrimDelta: 0 };
+    this.keyChars.clear();
+    this.touchControls = { throttle: 0, rudder: 0, sailTrimDelta: 0, brake: false, sailSheetDelta: 0 };
   };
 
-  public setTouchControls(throttle: number, rudder: number, sailTrimDelta = 0): void {
+  public setTouchControls(
+    throttle: number,
+    rudder: number,
+    sailTrimDelta = 0,
+    brake = false,
+    sailSheetDelta = 0
+  ): void {
     this.touchControls.throttle = throttle;
     this.touchControls.rudder = rudder;
     this.touchControls.sailTrimDelta = sailTrimDelta;
+    this.touchControls.brake = brake;
+    this.touchControls.sailSheetDelta = sailSheetDelta;
   }
 
   public setScreenState(next: GameScreenState): void {
@@ -369,6 +401,101 @@ export class SceneManager {
     };
   }
 
+  public recenterCamera(): void {
+    this.cameraController.recenter(this.camera, {
+      x: this.playerBoatState.x,
+      y: this.playerBoatState.heave,
+      z: this.playerBoatState.z,
+      heading: this.playerBoatState.heading,
+    });
+  }
+
+  public getPlayerBoatState(): PlayerBoatState {
+    return { ...this.playerBoatState };
+  }
+
+  public applyExternalHullFuelUpdate(hull?: number, fuel?: number): void {
+    const spec = getBoatById(this.playerBoatState.boatId);
+    if (typeof hull === 'number') {
+      this.playerBoatState.hull = Math.max(0, Math.min(spec.maxHull, hull));
+    }
+    if (typeof fuel === 'number') {
+      this.playerBoatState.fuel = Math.max(0, Math.min(spec.maxFuel, fuel));
+    }
+  }
+
+  public setActiveIncident(inc: ActiveIncident | null): void {
+    this.activeIncident = inc;
+  }
+
+  public setPlayerTowingNpc(npcId: string | null): void {
+    this.playerTowingNpcId = npcId;
+  }
+
+  public getFleetSnapshot(): NpcBoatState[] {
+    return this.npcFleet.map((n) => ({ ...n }));
+  }
+
+  public triggerNpcDistress(event: DistressEvent): boolean {
+    const npc = this.npcFleet.find((n) => n.id === event.npcId);
+    if (!npc) return false;
+    npc.x = event.x;
+    npc.z = event.z;
+    npc.state = 'distress';
+    npc.distressEventId = event.id;
+    npc.hullHealth = event.vesselHullPct;
+    npc.isBusyOnMission = true;
+    return true;
+  }
+
+  public clearNpcDistress(npcId: string): void {
+    const npc = this.npcFleet.find((n) => n.id === npcId);
+    if (!npc) return;
+    npc.state = 'sailing';
+    npc.distressEventId = undefined;
+    npc.hullHealth = 100;
+    npc.isBusyOnMission = false;
+    npc.rescueTargetNpcId = undefined;
+    npc.rescueTargetPos = undefined;
+    npc.rescuePortId = undefined;
+    if (this.playerTowingNpcId === npcId) {
+      this.playerTowingNpcId = null;
+    }
+  }
+
+  public dispatchNpcCaptain(
+    captainId: string,
+    targetNpcId: string,
+    targetPos: { x: number; z: number },
+    portId: string
+  ): boolean {
+    const captainNpc = this.npcFleet.find((n) => n.id === captainId);
+    if (!captainNpc) return false;
+    captainNpc.state = 'rescue-intercept';
+    captainNpc.rescueTargetNpcId = targetNpcId;
+    captainNpc.rescueTargetPos = { ...targetPos };
+    captainNpc.rescuePortId = portId;
+    captainNpc.isBusyOnMission = true;
+    return true;
+  }
+
+  public setCaptainTowingToPort(captainId: string, portId: string): void {
+    const captainNpc = this.npcFleet.find((n) => n.id === captainId);
+    if (!captainNpc) return;
+    captainNpc.state = 'towing-to-port';
+    captainNpc.rescuePortId = portId;
+  }
+
+  public releaseNpcCaptain(captainId: string): void {
+    const captainNpc = this.npcFleet.find((n) => n.id === captainId);
+    if (!captainNpc) return;
+    captainNpc.state = 'sailing';
+    captainNpc.isBusyOnMission = false;
+    captainNpc.rescueTargetNpcId = undefined;
+    captainNpc.rescueTargetPos = undefined;
+    captainNpc.rescuePortId = undefined;
+  }
+
   public getWeatherLevel(): WeatherLevel {
     return this.weatherState.level;
   }
@@ -401,33 +528,44 @@ export class SceneManager {
     let throttleDelta = this.touchControls.throttle;
     let rudder = this.touchControls.rudder;
     let sailTrimDelta = this.touchControls.sailTrimDelta;
+    let sailSheetDelta = this.touchControls.sailSheetDelta;
+    const brake = this.touchControls.brake || this.keys.has('Space');
 
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) throttleDelta += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) throttleDelta -= 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) rudder -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) rudder += 1;
-    if (this.keys.has('KeyQ') || this.keys.has('BracketRight')) sailTrimDelta += 1;
-    if (this.keys.has('KeyZ') || this.keys.has('BracketLeft')) sailTrimDelta -= 1;
+    // Desktop steering & throttle supporting both QWERTY (WASD) and French AZERTY (ZQSD) + Arrow keys
+    const accelPressed = this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.keyChars.has('z');
+    const reversePressed = this.keys.has('KeyS') || this.keys.has('ArrowDown');
+    const leftPressed = this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.keyChars.has('q');
+    const rightPressed = this.keys.has('KeyD') || this.keys.has('ArrowRight');
 
-    // For pure sailboats, W/Up also raises sail trim and S/Down lowers sail trim!
+    if (accelPressed) throttleDelta += 1;
+    if (reversePressed) throttleDelta -= 1;
+    if (leftPressed) rudder -= 1;
+    if (rightPressed) rudder += 1;
+
+    // Sailboat controls: I / U (border & choquer la voile), O / P (réduire & augmenter la voilure)
+    if (this.keys.has('KeyP') || this.keys.has('BracketRight')) sailTrimDelta += 1;
+    if (this.keys.has('KeyO') || this.keys.has('BracketLeft')) sailTrimDelta -= 1;
+    if (this.keys.has('KeyI')) sailSheetDelta += 1;
+    if (this.keys.has('KeyU')) sailSheetDelta -= 1;
+
+    // For pure sailboats, Up/W/Z also assists sail trim if player doesn't touch O/P
     const spec = getBoatById(this.playerBoatState.boatId);
     if (spec.propulsion === 'sail') {
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) sailTrimDelta += 0.9;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) sailTrimDelta -= 0.9;
-    }
-
-    if (this.keys.has('Space')) {
-      // Quick brake / drop anchor trim
-      this.playerBoatState.throttle *= 0.85;
-      this.playerBoatState.vx *= 0.94;
-      this.playerBoatState.vz *= 0.94;
+      if (accelPressed) sailTrimDelta += 0.75;
+      if (reversePressed) sailTrimDelta -= 0.75;
     }
 
     return {
       throttleDelta: Math.max(-1, Math.min(1, throttleDelta)),
       rudder: Math.max(-1, Math.min(1, rudder)),
       sailTrimDelta: Math.max(-1, Math.min(1, sailTrimDelta)),
+      sailSheetDelta: Math.max(-1, Math.min(1, sailSheetDelta)),
+      brake,
       cargoWeightKg: this.currentCargoWeightKg,
+      towingDragFactor: this.playerTowingNpcId ? 0.28 : 0,
+      engineDisabled: this.activeIncident?.engineDisabled,
+      steeringDamaged: this.activeIncident?.steeringDamaged,
+      floodFactor: this.activeIncident ? this.activeIncident.floodLevel / 100 : 0,
     };
   }
 
@@ -519,14 +657,38 @@ export class SceneManager {
         );
       }
 
+      if (this.collisionCooldownSec > 0) {
+        this.collisionCooldownSec = Math.max(0, this.collisionCooldownSec - dt);
+      }
+
       // Autonomous NPC traffic ALWAYS sails in both Title and Playing modes!
       stepNpcNavigation(
         this.npcFleet,
-        { x: this.playerBoatState.x, z: this.playerBoatState.z },
+        {
+          x: this.playerBoatState.x,
+          z: this.playerBoatState.z,
+          heading: this.playerBoatState.heading,
+        },
         this.weatherState,
         dt,
         this.elapsedSec,
-        (npc, portId) => this.callbacks.onNpcDockedPort(npc, portId)
+        {
+          onNpcDocked: (npc, portId) => this.callbacks.onNpcDockedPort(npc, portId),
+          onPlayerCollision: (npc) => {
+            if (this.screenState === 'playing' && this.collisionCooldownSec <= 0) {
+              this.collisionCooldownSec = 6;
+              this.playerBoatState.hull = Math.max(0, this.playerBoatState.hull - 8);
+              this.callbacks.onPlayerNpcCollision?.(npc);
+            }
+          },
+          onNpcArrivedRescueTarget: (rescuer) => {
+            this.callbacks.onNpcArrivedRescueTarget?.(rescuer);
+          },
+          onNpcCompletedTowPort: (rescuer, portId) => {
+            this.callbacks.onNpcCompletedTowPort?.(rescuer, portId);
+          },
+        },
+        this.playerTowingNpcId
       );
     }
 
@@ -542,7 +704,9 @@ export class SceneManager {
       this.weatherState.windAngle,
       this.playerBoatState.heading,
       dayParams.isNight,
-      this.elapsedSec
+      this.elapsedSec,
+      this.playerBoatState.sailSheetAngle,
+      Boolean(this.activeIncident && this.activeIncident.severity === 'critical')
     );
 
     // Sync NPC 3D meshes
@@ -564,7 +728,9 @@ export class SceneManager {
         this.weatherState.windAngle,
         npc.heading,
         dayParams.isNight,
-        this.elapsedSec
+        this.elapsedSec,
+        0,
+        npc.state === 'distress'
       );
     }
 
@@ -704,6 +870,19 @@ export class SceneManager {
       }
     }
 
+    const distressedNpc = this.npcFleet.find((n) => n.state === 'distress');
+    const nearDistressedNpc = distressedNpc
+      ? (() => {
+          const d = Math.hypot(distressedNpc.x - px, distressedNpc.z - pz);
+          return {
+            npcId: distressedNpc.id,
+            x: distressedNpc.x,
+            z: distressedNpc.z,
+            distanceNm: Number((d * 0.025).toFixed(2)),
+          };
+        })()
+      : null;
+
     const headingDeg = (((Math.round((this.playerBoatState.heading * 180) / Math.PI) % 360) + 360) % 360);
 
     this.callbacks.onHudUpdate({
@@ -715,6 +894,8 @@ export class SceneManager {
       maxHull: spec.maxHull,
       throttle: this.playerBoatState.throttle,
       sailTrim: this.playerBoatState.sailTrim,
+      sailSheetAngle: this.playerBoatState.sailSheetAngle,
+      isBraking: this.touchControls.brake || this.keys.has('Space'),
       isGrounded: this.playerBoatState.isGrounded,
       weather: { ...this.weatherState },
       timeOfDayHours: this.timeOfDayHours,
@@ -728,6 +909,8 @@ export class SceneManager {
         : null,
       activeExplorationZone: activeExp ? { id: activeExp.id, name: activeExp.name } : null,
       nearbyCaptain,
+      isTowingNpcId: this.playerTowingNpcId,
+      nearDistressedNpc,
       playerX: px,
       playerZ: pz,
       npcPositions: this.npcFleet.map((n) => ({
@@ -736,6 +919,7 @@ export class SceneManager {
         z: n.z,
         role: n.captain.role,
         name: n.captain.name,
+        state: n.state,
       })),
       projectedLabels: projectedLabels.slice(0, 8),
     });

@@ -105,8 +105,14 @@ export function sampleIslandTerrainHeight(x: number, z: number): number {
 export interface PhysicsInput {
   throttleDelta: number; // -1..1
   rudder: number; // -1..1
-  sailTrimDelta: number; // -1..1
+  sailTrimDelta: number; // -1..1 (O / P voilure area)
+  sailSheetDelta?: number; // -1..1 (I / U border / choquer sheet angle)
+  brake?: boolean; // Space / mobile FREIN gradual hydrodynamic braking
   cargoWeightKg: number;
+  towingDragFactor?: number; // 0..0.45 when towing another vessel
+  engineDisabled?: boolean;
+  steeringDamaged?: boolean;
+  floodFactor?: number; // 0..1
 }
 
 export function stepBoatPhysics(
@@ -121,35 +127,46 @@ export function stepBoatPhysics(
   const next = { ...state };
   const clampedDt = Math.min(dt, 0.05);
 
-  // Update throttle & sail trim smoothly
+  // Update throttle smoothly; Space/Frein eases throttle down without instant teleport stop
   if (boat.propulsion === 'motor' || boat.propulsion === 'hybrid') {
-    if (Math.abs(input.throttleDelta) > 0.01) {
+    if (input.brake) {
+      next.throttle *= Math.exp(-4.5 * clampedDt);
+      if (Math.abs(next.throttle) < 0.02) next.throttle = 0;
+    } else if (Math.abs(input.throttleDelta) > 0.01) {
       next.throttle = Math.max(-0.45, Math.min(1.0, next.throttle + input.throttleDelta * clampedDt * 1.1));
     }
   } else {
     next.throttle = 0;
   }
 
+  // Update sail area (voilure O / P) and sail sheet trim (border / choquer I / U)
   if (boat.propulsion === 'sail' || boat.propulsion === 'hybrid') {
     if (Math.abs(input.sailTrimDelta) > 0.01) {
       next.sailTrim = Math.max(0, Math.min(1, next.sailTrim + input.sailTrimDelta * clampedDt * 0.9));
     }
+    if (input.sailSheetDelta && Math.abs(input.sailSheetDelta) > 0.01) {
+      const curSheet = next.sailSheetAngle ?? 0;
+      next.sailSheetAngle = Math.max(-1, Math.min(1, curSheet + input.sailSheetDelta * clampedDt * 1.15));
+    }
   } else {
     next.sailTrim = 0;
+    next.sailSheetAngle = 0;
   }
 
   next.rudder = input.rudder;
 
-  // Cargo weight factor slows acceleration slightly without making overloaded boats unusable
+  // Cargo weight + flooding + towing drag affect acceleration realistically
   const loadRatio = Math.min(1.2, input.cargoWeightKg / Math.max(1, boat.cargoCapacityKg));
-  const massFactor = 1 / (1 + loadRatio * 0.25);
+  const floodPenalty = (input.floodFactor ?? 0) * 0.42;
+  const towPenalty = input.towingDragFactor ?? 0;
+  const massFactor = 1 / (1 + loadRatio * 0.25 + floodPenalty + towPenalty);
 
   // Propulsion thrust
   const maxUnitsPerSec = boat.maxSpeedKnots * KNOTS_TO_UNITS_PER_SEC;
   let thrustUnits = 0;
 
-  // Motor contribution
-  if (boat.enginePower > 0 && (boat.maxFuel === 0 || next.fuel > 0)) {
+  // Motor contribution (respecting engine failure incident)
+  if (boat.enginePower > 0 && !input.engineDisabled && (boat.maxFuel === 0 || next.fuel > 0)) {
     const motorPower = next.throttle * boat.enginePower * maxUnitsPerSec * 1.35;
     thrustUnits += motorPower;
 
@@ -157,20 +174,21 @@ export function stepBoatPhysics(
     if (boat.maxFuel > 0 && Math.abs(next.throttle) > 0.03) {
       next.fuel = Math.max(0, next.fuel - boat.fuelBurnPerSec * Math.abs(next.throttle) * clampedDt);
     }
-  } else if (boat.maxFuel > 0 && next.fuel <= 0 && boat.propulsion === 'motor') {
-    // Emergency reserve limp speed so player is never permanently softlocked at sea
-    thrustUnits += next.throttle * maxUnitsPerSec * 0.25;
+  } else if (boat.maxFuel > 0 && next.fuel <= 0 && !input.engineDisabled && boat.propulsion === 'motor') {
+    // Low-power reserve scull/limp only when tank hits 0 without mechanical breakdown
+    thrustUnits += next.throttle * maxUnitsPerSec * 0.16;
   }
 
-  // Sail contribution
+  // Sail contribution (affected by both voilure and sheet angle relative to wind)
   if (boat.sailEfficiency > 0) {
+    const sheetMatch = 1 - Math.abs((next.sailSheetAngle ?? 0) - 0.15) * 0.22;
     const sailFactor = computeSailPropulsionFactor(
       next.heading,
       weather.windAngle,
       weather.windSpeedKnots,
       next.sailTrim,
       boat
-    );
+    ) * Math.max(0.65, sheetMatch);
     thrustUnits += sailFactor * maxUnitsPerSec * 0.95;
   }
 
@@ -182,31 +200,33 @@ export function stepBoatPhysics(
   next.vx += (fwdX * accel + weather.currentX * 0.65) * clampedDt;
   next.vz += (fwdZ * accel + weather.currentZ * 0.65) * clampedDt;
 
-  // Hydrodynamic hull drag (stronger laterally so boat tracks cleanly along keel)
+  // Hydrodynamic hull drag (stronger when emergency brake is held, smooth inertia otherwise)
   const forwardVel = next.vx * fwdX + next.vz * fwdZ;
   const rightX = Math.cos(next.heading);
   const rightZ = Math.sin(next.heading);
   const lateralVel = next.vx * rightX + next.vz * rightZ;
 
-  const dampedFwd = forwardVel * Math.exp(-1.25 * clampedDt);
+  const fwdDrag = input.brake ? 3.8 : 1.12;
+  const dampedFwd = forwardVel * Math.exp(-fwdDrag * clampedDt);
   const dampedLat = lateralVel * Math.exp(-4.2 * clampedDt);
 
   next.vx = fwdX * dampedFwd + rightX * dampedLat;
   next.vz = fwdZ * dampedFwd + rightZ * dampedLat;
 
-  // Cap top speed slightly above boat spec (downwind surge allowed)
+  // Cap top speed slightly above boat spec (downwind surge allowed, reduced if flooded/towing)
   const currentSpeed = Math.hypot(next.vx, next.vz);
-  const hardCap = maxUnitsPerSec * 1.25;
+  const hardCap = maxUnitsPerSec * 1.25 * (1 - floodPenalty * 0.4 - towPenalty * 0.35);
   if (currentSpeed > hardCap) {
     const scale = hardCap / currentSpeed;
     next.vx *= scale;
     next.vz *= scale;
   }
 
-  // Rudder turning rate scales gently with forward speed + minimum bow-thruster authority at rest
+  // Rudder turning rate scales gently with forward speed + minimum authority at rest (reduced if steering damaged)
   const speedRatio = Math.min(1, currentSpeed / (maxUnitsPerSec * 0.35));
   const reverseSign = dampedFwd < -0.5 ? -1 : 1;
-  const targetAngVel = -next.rudder * boat.turnRate * (0.35 + 0.65 * speedRatio) * reverseSign;
+  const steeringMult = input.steeringDamaged ? 0.42 : 1.0;
+  const targetAngVel = -next.rudder * boat.turnRate * steeringMult * (0.35 + 0.65 * speedRatio) * reverseSign;
   next.angularVelocity += (targetAngVel - next.angularVelocity) * Math.min(1, clampedDt * 6);
   next.heading = (next.heading + next.angularVelocity * clampedDt) % (Math.PI * 2);
 

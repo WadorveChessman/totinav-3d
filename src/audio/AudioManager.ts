@@ -188,6 +188,48 @@ export class AudioManager {
     });
   }
 
+  public playVhfSquelch(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const sr = this.ctx.sampleRate;
+    const buf = this.ctx.createBuffer(1, Math.floor(sr * 0.16), sr);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < ch.length; i++) {
+      ch[i] = (Math.random() * 2 - 1) * 0.25;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 2200;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.005, now + 0.16);
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.masterGain);
+    src.start(now);
+  }
+
+  public playVhfDistressAlert(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    this.playVhfSquelch();
+    const now = this.ctx.currentTime;
+    // Two-tone maritime VHF Channel 16 attention beep
+    [880, 1318.5, 880].forEach((freq, i) => {
+      const osc = this.ctx!.createOscillator();
+      const gain = this.ctx!.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(freq, now + 0.08 + i * 0.14);
+      gain.gain.setValueAtTime(0.06, now + 0.08 + i * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08 + i * 0.14 + 0.12);
+      osc.connect(gain);
+      gain.connect(this.masterGain!);
+      osc.start(now + 0.08 + i * 0.14);
+      osc.stop(now + 0.08 + i * 0.14 + 0.13);
+    });
+  }
+
   private playSeagull(): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;

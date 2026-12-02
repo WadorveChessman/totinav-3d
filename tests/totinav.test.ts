@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LOCALITIES, REEF_HAZARDS, realNauticalMilesBetween } from '../src/data/worldData';
 import { BOATS_CATALOG, getBoatById } from '../src/data/boatsData';
-import { TRADE_PRODUCTS, CAREER_RANKS, CAREER_MEDALS } from '../src/data/economyData';
+import {
+  TRADE_PRODUCTS,
+  CAREER_RANKS,
+  CAREER_MEDALS,
+  CAPTAIN_DISTINCTIONS,
+} from '../src/data/economyData';
 import { CAPTAINS_ROSTER } from '../src/captains/captainsData';
 import {
   computeSailPropulsionFactor,
@@ -25,9 +30,23 @@ import {
   loadSaveFromStorage,
   LEGACY_BACKUP_KEY,
 } from '../src/storage/saveManager';
+import {
+  getCaptainDifficultyTier,
+  getDifficultyProfile,
+  evaluateEarnedDistinctions,
+} from '../src/difficulty/difficultySystem';
+import { evaluateAssistanceQuotes, resolveDispatchOutcome } from '../src/rescue/rescueAI';
+import { generateDistressEventFromFleet } from '../src/rescue/distressEventManager';
+import { applyFieldRepairKit, buildIncident } from '../src/rescue/incidentManager';
+import {
+  applyRescueFailureConsequences,
+  applyRescueSuccessRewards,
+  buildShipwreckReport,
+} from '../src/rescue/rescueRewards';
+import { stepDistressTimer } from '../src/rescue/rescueMissionManager';
 import { PlayerBoatState } from '../src/types/game';
 
-test('World catalog contains exact 12 Haitian localities, 13 boats, 15 products, 7 ranks, 9 medals', () => {
+test('World catalog contains exact 12 Haitian localities, 13 boats, 15 products, 7 ranks, 9 medals, 5 distinctions', () => {
   assert.equal(LOCALITIES.length, 12);
   const tortue = LOCALITIES.filter((l) => l.island === 'Île de la Tortue');
   const grandeTerre = LOCALITIES.filter((l) => l.island === 'Grande Terre');
@@ -38,14 +57,13 @@ test('World catalog contains exact 12 Haitian localities, 13 boats, 15 products,
   assert.equal(TRADE_PRODUCTS.length, 15);
   assert.equal(CAREER_RANKS.length, 7);
   assert.equal(CAREER_MEDALS.length, 9);
+  assert.equal(CAPTAIN_DISTINCTIONS.length, 5);
 
-  // Every port basin is carved navigable water
   for (const port of LOCALITIES) {
     const h = sampleIslandTerrainHeight(port.x, port.z);
     assert.ok(h < -0.2, `Port ${port.name} should have navigable water depth, got ${h}`);
   }
 
-  // Real geographic distance between Basse-Terre and Port-de-Paix is ~4-6 NM
   const bt = LOCALITIES.find((l) => l.id === 'basse-terre')!;
   const pdp = LOCALITIES.find((l) => l.id === 'port-de-paix')!;
   const nm = realNauticalMilesBetween(bt.lat, bt.lon, pdp.lat, pdp.lon);
@@ -81,7 +99,7 @@ test('Voilier 2 retains superior wind propulsion across angles compared to stand
   assert.ok(p2 > p1 * 1.2, `Voilier 2 (${p2}) should outperform Voilier 1 (${p1}) under wind`);
 });
 
-test('Boat physics advances boat forward, burns fuel on motor, and pushes off reefs without capsizing', () => {
+test('Boat physics supports inertia, reverse steering, gradual brake, sail sheet/area (I/U & O/P), and reef bounce', () => {
   const boat = getBoatById('chaloupe-1');
   const weather = createInitialWeather('FAVORABLE');
   let state: PlayerBoatState = {
@@ -95,6 +113,7 @@ test('Boat physics advances boat forward, burns fuel on motor, and pushes off re
     throttle: 0.8,
     rudder: 0,
     sailTrim: 0,
+    sailSheetAngle: 0,
     speedKnots: 0,
     fuel: boat.maxFuel,
     hull: boat.maxHull,
@@ -110,6 +129,30 @@ test('Boat physics advances boat forward, burns fuel on motor, and pushes off re
   assert.ok(state.z < -2, 'Boat heading 0 should move north (-Z)');
   assert.ok(state.speedKnots > 3, 'Boat should build speed');
   assert.ok(state.fuel < boat.maxFuel, 'Motor boat should consume fuel');
+
+  // Gradual braking slows without instant artificial stop on frame 1
+  const braked1 = stepBoatPhysics(state, boat, weather, { throttleDelta: 0, rudder: 0, sailTrimDelta: 0, brake: true, cargoWeightKg: 100 }, 0.05, 2.0);
+  assert.ok(braked1.speedKnots < state.speedKnots && braked1.speedKnots > 0.5, 'Brake should decelerate smoothly, not teleport speed to 0');
+
+  // Sailboat O/P voilure & I/U sheet angle
+  const sailBoat = getBoatById('voilier-2');
+  const sailStart: PlayerBoatState = {
+    ...state,
+    boatId: sailBoat.id,
+    throttle: 0,
+    sailTrim: 0.5,
+    sailSheetAngle: 0,
+  };
+  const sailAdjusted = stepBoatPhysics(
+    sailStart,
+    sailBoat,
+    weather,
+    { throttleDelta: 0, rudder: 0.5, sailTrimDelta: 1, sailSheetDelta: 1, cargoWeightKg: 0 },
+    0.05,
+    2.1
+  );
+  assert.ok(sailAdjusted.sailTrim > 0.5, 'O/P increases sail area');
+  assert.ok(sailAdjusted.sailSheetAngle > 0, 'I/U trims sail sheet');
 
   // Reef collision keeps boat outside reef radius
   const reef = REEF_HAZARDS[0];
@@ -164,15 +207,127 @@ test('Market supply/demand pricing, cargo buy/sell, missions, and medals work en
   assert.ok(medals.includes('medal-sauveteur'));
 });
 
-test('Save export/import and non-destructive legacy migration preserve original data', () => {
+test('Progressive difficulty tiers and 5 Captain Distinctions scale with player career', () => {
   const save = createDefaultSave();
+  assert.equal(getCaptainDifficultyTier(save.career), 'debutant');
+  assert.equal(getCaptainDifficultyTier({ ...save.career, reputation: 150 }), 'intermediaire');
+  assert.equal(getCaptainDifficultyTier({ ...save.career, reputation: 450 }), 'avance');
+  assert.equal(getCaptainDifficultyTier({ ...save.career, reputation: 950 }), 'expert');
+
+  const expertProfile = getDifficultyProfile('expert');
+  assert.ok(expertProfile.rewardMultiplier > getDifficultyProfile('debutant').rewardMultiplier);
+
+  const distinctions = evaluateEarnedDistinctions({
+    ...save.career,
+    cleanMissionsStreak: 4,
+    rescuesCount: 6,
+    totalDistanceNm: 45,
+    visitedPortIds: LOCALITIES.slice(0, 8).map((l) => l.id),
+    captainTrust: { 'cap-wildin': 45, 'cap-willy': 40, 'cap-dieudius': 50 },
+    reputation: 450,
+  });
+  assert.equal(distinctions.length, 5);
+});
+
+test('Maritime assistance quotes reflect live NPC distance, busy refusals, and non-automatic storm failure rolls', () => {
+  const fleet = createInitialNpcFleet('eleve');
+  const weatherCalm = createInitialWeather('FAVORABLE');
+
+  // Make Willy busy on mission -> must refuse non-advice assistance
+  const willy = fleet.find((n) => n.id === 'cap-willy')!;
+  willy.state = 'rescue-intercept';
+  willy.isBusyOnMission = true;
+
+  const quotes = evaluateAssistanceQuotes(fleet, { x: 0, z: 20 }, weatherCalm, 'remorquage');
+  const qWilly = quotes.find((q) => q.captainId === 'cap-willy')!;
+  const qWildin = quotes.find((q) => q.captainId === 'cap-wildin')!;
+  assert.equal(qWilly.available, false);
+  assert.ok(qWilly.unavailableReason && qWilly.unavailableReason.length > 5);
+  assert.equal(qWildin.available, true);
+  assert.ok(qWildin.costGourdes > 0 && qWildin.successChancePct > 40);
+
+  // Outcome roll can fail when random sample exceeds success chance
+  const failOutcome = resolveDispatchOutcome(qWildin, 0.99);
+  assert.equal(failOutcome.succeeded, false);
+  const okOutcome = resolveDispatchOutcome(qWildin, 0.1);
+  assert.equal(okOutcome.succeeded, true);
+});
+
+test('VHF distress events, field repair kits, rescue rewards/consequences, and ShipwreckReport work cohesively', () => {
+  const fleet = createInitialNpcFleet('eleve');
+  const weather = createInitialWeather('DÉFAVORABLE');
+  const event = generateDistressEventFromFleet(fleet, weather, 'avance', 'pointe-macon', 0.2);
+  assert.ok(event);
+  assert.equal(event.localityName, 'Pointe-Maçon');
+  assert.ok(event.peopleOnBoard >= 4);
+
+  const timerRes = stepDistressTimer(event, 10);
+  assert.ok(timerRes.next.timeRemainingSec < event.timeRemainingSec);
+
+  const save = createDefaultSave();
+  const rewarded = applyRescueSuccessRewards(save.career, event);
+  assert.equal(rewarded.rescuesCount, 1);
+  assert.ok(rewarded.gourdes > save.career.gourdes);
+
+  const penalized = applyRescueFailureConsequences(rewarded, event, 15);
+  assert.equal(penalized.failedRescuesCount, 1);
+  assert.equal(penalized.reputation, rewarded.reputation - 15);
+
+  // Repair kit resolves active incident and boosts hull
+  const boat = getBoatById('chaloupe-1');
+  const inc = buildIncident('voie-eau', 20);
+  const brokenBoat: PlayerBoatState = {
+    boatId: boat.id,
+    x: 0,
+    z: 0,
+    vx: 0,
+    vz: 0,
+    heading: 0,
+    angularVelocity: 0,
+    throttle: 0,
+    rudder: 0,
+    sailTrim: 0,
+    sailSheetAngle: 0,
+    speedKnots: 0,
+    fuel: 60,
+    hull: 40,
+    pitch: 0,
+    roll: 0,
+    heave: 0,
+    isGrounded: false,
+  };
+  const fixed = applyFieldRepairKit(brokenBoat, boat, inc);
+  assert.equal(fixed.repaired, true);
+  assert.equal(fixed.nextIncident, null);
+  assert.ok(fixed.nextPlayer.hull > brokenBoat.hull);
+
+  // Shipwreck report retains permanent career progress (visited ports & boats)
+  const { report, nextCareer } = buildShipwreckReport(
+    { ...rewarded, visitedPortIds: ['port-de-paix', 'basse-terre', 'cayonne'] },
+    'Voie d’eau non colmatée',
+    'La cale a pris trop d’eau.',
+    'DANGEREUX',
+    0,
+    12
+  );
+  assert.ok(report.preventionAdvice.length >= 1);
+  assert.equal(nextCareer.visitedPortIds.length, 3);
+  assert.equal(nextCareer.ownedBoatIds.length, save.career.ownedBoatIds.length);
+});
+
+test('Save export/import (including activeDistress) and non-destructive legacy migration preserve original data', () => {
+  const save = createDefaultSave();
+  const fleet = createInitialNpcFleet('eleve');
+  const distress = generateDistressEventFromFleet(fleet, createInitialWeather('VARIABLE'), 'debutant', 'pointe-macon');
   save.career.gourdes = 9876;
+  save.activeDistress = distress;
+
   const json = exportSaveAsJson(save);
   const imported = importSaveFromJson(json);
   assert.equal(imported.ok, true);
   assert.equal(imported.save?.career.gourdes, 9876);
+  assert.equal(imported.save?.activeDistress?.localityName, 'Pointe-Maçon');
 
-  // Mock Storage for legacy migration check
   const store = new Map<string, string>();
   const legacyRaw = JSON.stringify({ captainName: 'Jean-Baptiste', argent: 7777, xp: 210, activeBoatId: 'voilier-2' });
   store.set('totinav_save', legacyRaw);

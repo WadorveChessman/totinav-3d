@@ -95,10 +95,20 @@ export class CameraController {
     const fwdX = Math.sin(boatPos.heading);
     const fwdZ = -Math.cos(boatPos.heading);
     this.freeAzimuth = 0;
+    this.freeElevation = 0.38;
+    this.freeDistance = 26;
     this.currentPos.set(boatPos.x - fwdX * 19, boatPos.y + 8.5, boatPos.z - fwdZ * 19);
     this.currentLook.set(boatPos.x + fwdX * 14, boatPos.y + 2, boatPos.z + fwdZ * 14);
     camera.position.copy(this.currentPos);
     camera.lookAt(this.currentLook);
+  }
+
+  public recenter(
+    camera: THREE.PerspectiveCamera,
+    boatPos: { x: number; y: number; z: number; heading: number }
+  ): void {
+    this.mode = 'third-person';
+    this.snapToGameplay(camera, boatPos);
   }
 
   public updateGameplay(

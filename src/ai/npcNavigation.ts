@@ -64,14 +64,27 @@ function normalizeAngle(a: number): number {
   return r;
 }
 
+export interface NpcStepCallbacks {
+  onNpcDocked?: (npc: NpcBoatState, portId: string) => void;
+  onPlayerCollision?: (npc: NpcBoatState) => void;
+  onNpcArrivedRescueTarget?: (rescuer: NpcBoatState) => void;
+  onNpcCompletedTowPort?: (rescuer: NpcBoatState, portId: string) => void;
+}
+
 export function stepNpcNavigation(
   fleet: NpcBoatState[],
-  playerPos: { x: number; z: number },
+  playerPos: { x: number; z: number; heading?: number },
   weather: WeatherState,
   dt: number,
   timeSec: number,
-  onNpcDocked?: (npc: NpcBoatState, portId: string) => void
+  onNpcDockedOrCallbacks?: ((npc: NpcBoatState, portId: string) => void) | NpcStepCallbacks,
+  playerTowingNpcId?: string | null
 ): void {
+  const callbacks: NpcStepCallbacks =
+    typeof onNpcDockedOrCallbacks === 'function'
+      ? { onNpcDocked: onNpcDockedOrCallbacks }
+      : onNpcDockedOrCallbacks || {};
+
   const clampedDt = Math.min(dt, 0.05);
   const weatherSpeedMult =
     weather.level === 'DANGEREUX'
@@ -87,52 +100,120 @@ export function stepNpcNavigation(
     const distToPlayer = Math.hypot(npc.x - playerPos.x, npc.z - playerPos.z);
     npc.simplifiedFar = distToPlayer > 240;
 
+    // If this NPC is currently being physically towed by the player, follow behind player's stern!
+    if (playerTowingNpcId && npc.id === playerTowingNpcId) {
+      const pHead = playerPos.heading ?? 0;
+      const towTargetX = playerPos.x - Math.sin(pHead) * 14;
+      const towTargetZ = playerPos.z + Math.cos(pHead) * 14;
+      npc.x += (towTargetX - npc.x) * Math.min(1, clampedDt * 3.5);
+      npc.z += (towTargetZ - npc.z) * Math.min(1, clampedDt * 3.5);
+      npc.heading = Math.atan2(playerPos.x - npc.x, -(playerPos.z - npc.z));
+      npc.speed = 4;
+      const waveH = sampleOceanHeight(npc.x, npc.z, timeSec, weather.waveHeight);
+      npc.pitch = waveH * 0.05;
+      npc.roll = Math.cos(timeSec * 2.0 + i) * 0.07 * weather.waveHeight;
+      continue;
+    }
+
+    // Stranded / distressed NPC drifts slowly with current & waves
+    if (npc.state === 'distress') {
+      npc.speed *= 0.88;
+      npc.x += weather.currentX * 0.28 * clampedDt;
+      npc.z += weather.currentZ * 0.28 * clampedDt;
+      const waveH = sampleOceanHeight(npc.x, npc.z, timeSec, weather.waveHeight);
+      npc.pitch = Math.sin(timeSec * 2.4 + i) * 0.06 * weather.waveHeight + waveH * 0.04;
+      npc.roll = Math.cos(timeSec * 2.1 + i) * 0.11 * weather.waveHeight;
+      continue;
+    }
+
     if (npc.state === 'docked') {
       npc.dockTimer -= clampedDt;
       npc.speed *= 0.85;
       if (npc.dockTimer <= 0) {
-        // Depart to next port in captain's route
         npc.waypointIndex = (npc.waypointIndex + 1) % npc.captain.routePortIds.length;
         npc.state = 'sailing';
       }
       continue;
     }
 
-    const targetPortId = npc.captain.routePortIds[npc.waypointIndex];
-    const targetPort = getLocalityById(targetPortId);
-    if (!targetPort) continue;
+    // Determine steering target (rescue intercept, towing back to port, or regular port route)
+    let destX: number;
+    let destZ: number;
+    let arrivalThreshold = 16;
+    let targetPortId = npc.captain.routePortIds[npc.waypointIndex];
 
-    // Steer slightly outside harbor center at approach point first
-    const approachX = targetPort.x + Math.sin(targetPort.harborAngle) * 14;
-    const approachZ = targetPort.z - Math.cos(targetPort.harborAngle) * 14;
+    if (npc.state === 'rescue-intercept' && npc.rescueTargetPos) {
+      const targetNpc = npc.rescueTargetNpcId
+        ? fleet.find((f) => f.id === npc.rescueTargetNpcId)
+        : null;
+      destX = targetNpc ? targetNpc.x : npc.rescueTargetPos.x;
+      destZ = targetNpc ? targetNpc.z : npc.rescueTargetPos.z;
+      arrivalThreshold = 20;
+    } else if (npc.state === 'towing-to-port' && npc.rescuePortId) {
+      const port = getLocalityById(npc.rescuePortId);
+      if (!port) {
+        npc.state = 'sailing';
+        continue;
+      }
+      targetPortId = port.id;
+      destX = port.x + Math.sin(port.harborAngle) * 14;
+      destZ = port.z - Math.cos(port.harborAngle) * 14;
+      arrivalThreshold = 22;
+    } else {
+      const targetPort = getLocalityById(targetPortId);
+      if (!targetPort) continue;
+      destX = targetPort.x + Math.sin(targetPort.harborAngle) * 14;
+      destZ = targetPort.z - Math.cos(targetPort.harborAngle) * 14;
+    }
 
-    const dx = approachX - npc.x;
-    const dz = approachZ - npc.z;
+    const dx = destX - npc.x;
+    const dz = destZ - npc.z;
     const distToTarget = Math.hypot(dx, dz);
 
-    // Check arrival at port
-    if (distToTarget < 16) {
+    // Check arrival
+    if (distToTarget < arrivalThreshold) {
+      if (npc.state === 'rescue-intercept') {
+        callbacks.onNpcArrivedRescueTarget?.(npc);
+        continue;
+      }
+      if (npc.state === 'towing-to-port') {
+        callbacks.onNpcCompletedTowPort?.(npc, targetPortId);
+        npc.state = 'sailing';
+        npc.isBusyOnMission = false;
+        npc.rescueTargetNpcId = undefined;
+        npc.rescueTargetPos = undefined;
+        npc.rescuePortId = undefined;
+        continue;
+      }
       npc.state = 'docked';
       npc.dockTimer = npc.captain.role === 'superstar' ? 5 : 9;
       npc.speed = 0;
-      if (onNpcDocked) onNpcDocked(npc, targetPortId);
+      callbacks.onNpcDocked?.(npc, targetPortId);
       continue;
     }
 
     const boat = getBoatById(npc.captain.boatId);
-    const cruiseSpeed = boat.maxSpeedKnots * KNOTS_TO_UNITS_PER_SEC * npc.captain.stats.preferredSpeedFactor * 0.72 * weatherSpeedMult;
+    const rescueBoost = npc.state === 'rescue-intercept' ? 1.28 : npc.state === 'towing-to-port' ? 0.78 : 1.0;
+    const cruiseSpeed =
+      boat.maxSpeedKnots *
+      KNOTS_TO_UNITS_PER_SEC *
+      npc.captain.stats.preferredSpeedFactor *
+      0.72 *
+      weatherSpeedMult *
+      rescueBoost;
 
-    if (distToTarget < 48) {
+    if (npc.state === 'sailing' && distToTarget < 48) {
       npc.state = 'approaching-port';
       npc.targetSpeed = Math.max(2.2, cruiseSpeed * (distToTarget / 48));
-    } else {
+    } else if (npc.state === 'approaching-port' && distToTarget >= 48) {
       npc.state = 'sailing';
+      npc.targetSpeed = cruiseSpeed;
+    } else {
       npc.targetSpeed = cruiseSpeed;
     }
 
-    // Desired heading vector toward destination
-    let steerX = dx / distToTarget;
-    let steerZ = dz / distToTarget;
+    let steerX = dx / Math.max(0.01, distToTarget);
+    let steerZ = dz / Math.max(0.01, distToTarget);
 
     // 1. Reef avoidance steering force
     for (let r = 0; r < REEF_HAZARDS.length; r++) {
@@ -148,26 +229,30 @@ export function stepNpcNavigation(
       }
     }
 
-    // 2. Ship-to-ship collision avoidance (both other NPCs and the player!)
+    // 2. Ship-to-ship collision avoidance
     for (let j = 0; j < fleet.length; j++) {
       if (i === j) continue;
       const other = fleet[j];
+      // Do not dodge the vessel we are actively rescuing/intercepting
+      if (npc.state === 'rescue-intercept' && other.id === npc.rescueTargetNpcId) continue;
       const ox = npc.x - other.x;
       const oz = npc.z - other.z;
       const oDist = Math.hypot(ox, oz);
       if (oDist < 24 && oDist > 0.01) {
         const strength = ((24 - oDist) / 24) * 2.4;
-        // Starboard turn bias (COLREGs) + radial separation
-        steerX += (ox / oDist - oz / oDist * 0.5) * strength;
-        steerZ += (oz / oDist + ox / oDist * 0.5) * strength;
+        steerX += (ox / oDist - (oz / oDist) * 0.5) * strength;
+        steerZ += (oz / oDist + (ox / oDist) * 0.5) * strength;
       }
     }
 
-    // Avoid player boat respectfully
+    // 3. Avoid player unless intercepting player for assistance, and detect close physical collision
     const px = npc.x - playerPos.x;
     const pz = npc.z - playerPos.z;
     const pDist = Math.hypot(px, pz);
-    if (pDist < 22 && pDist > 0.01) {
+    if (pDist < 5.5 && npc.state !== 'rescue-intercept') {
+      callbacks.onPlayerCollision?.(npc);
+    }
+    if (pDist < 22 && pDist > 0.01 && npc.rescueTargetNpcId !== 'player') {
       const strength = ((22 - pDist) / 22) * 2.6;
       steerX += (px / pDist) * strength;
       steerZ += (pz / pDist) * strength;
@@ -183,7 +268,18 @@ export function stepNpcNavigation(
     npc.x += Math.sin(npc.heading) * npc.speed * clampedDt;
     npc.z += -Math.cos(npc.heading) * npc.speed * clampedDt;
 
-    // Simplified pitch/roll animation only when near player camera
+    // If NPC captain is towing another distressed NPC to port, drag the victim smoothly behind
+    if (npc.state === 'towing-to-port' && npc.rescueTargetNpcId && npc.rescueTargetNpcId !== 'player') {
+      const towed = fleet.find((f) => f.id === npc.rescueTargetNpcId);
+      if (towed) {
+        const towX = npc.x - Math.sin(npc.heading) * 14;
+        const towZ = npc.z + Math.cos(npc.heading) * 14;
+        towed.x += (towX - towed.x) * Math.min(1, clampedDt * 3.5);
+        towed.z += (towZ - towed.z) * Math.min(1, clampedDt * 3.5);
+        towed.heading = npc.heading;
+      }
+    }
+
     if (!npc.simplifiedFar) {
       const waveH = sampleOceanHeight(npc.x, npc.z, timeSec, weather.waveHeight);
       npc.pitch = Math.sin(timeSec * 2.1 + i) * 0.04 * weather.waveHeight + waveH * 0.03;

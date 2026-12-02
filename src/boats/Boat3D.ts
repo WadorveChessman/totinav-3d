@@ -9,6 +9,10 @@ export interface BoatMeshHandle {
   jibMesh?: THREE.Mesh;
   wakeMesh: THREE.Mesh;
   navLights: THREE.Mesh[];
+  distressGroup: THREE.Group;
+  smokePuffs: THREE.Mesh[];
+  flareBeacon: THREE.Mesh;
+  crewArms: THREE.Mesh[];
   spec: BoatSpec;
 }
 
@@ -412,6 +416,45 @@ export function buildBoat3D(
   wakeMesh.position.set(0, 0.08, len * 1.65);
   root.add(wakeMesh);
 
+  // 9. Distress Visual Effects Group (Smoke puffs, Red Flare Beacon, Waving Crew)
+  const distressGroup = new THREE.Group();
+  distressGroup.visible = false;
+  hullGroup.add(distressGroup);
+
+  const smokePuffs: THREE.Mesh[] = [];
+  const smokeMat = new THREE.MeshBasicMaterial({
+    color: 0x334155,
+    transparent: true,
+    opacity: 0.65,
+    depthWrite: false,
+  });
+  for (let s = 0; s < 4; s++) {
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.32 * scale, 7, 7), smokeMat);
+    puff.position.set(0, hullHeight * 1.2 + s * 0.8, len * 0.32);
+    distressGroup.add(puff);
+    smokePuffs.push(puff);
+  }
+
+  const flareBeacon = new THREE.Mesh(
+    new THREE.SphereGeometry(0.28 * scale, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xf43f5e })
+  );
+  flareBeacon.position.set(0, hullHeight * 2.8, 0);
+  distressGroup.add(flareBeacon);
+
+  // Two waving crew silhouettes calling for help
+  const crewArms: THREE.Mesh[] = [];
+  const crewBodyMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.7 });
+  for (const side of [-0.35, 0.35]) {
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.65, 6), crewBodyMat);
+    torso.position.set(side * beam, hullHeight * 1.0, -len * 0.08);
+    distressGroup.add(torso);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.45, 0.08), crewBodyMat);
+    arm.position.set(side * beam + (side < 0 ? -0.14 : 0.14), hullHeight * 1.4, -len * 0.08);
+    distressGroup.add(arm);
+    crewArms.push(arm);
+  }
+
   return {
     root,
     hullGroup,
@@ -420,6 +463,10 @@ export function buildBoat3D(
     jibMesh,
     wakeMesh,
     navLights,
+    distressGroup,
+    smokePuffs,
+    flareBeacon,
+    crewArms,
     spec,
   };
 }
@@ -431,12 +478,14 @@ export function updateBoatVisuals(
   windAngle: number,
   boatHeading: number,
   isNight: boolean,
-  timeSec: number
+  timeSec: number,
+  sailSheetAngle = 0,
+  inDistress = false
 ): void {
-  // Sail trim angle & gentle wind flutter
+  // Sail trim angle, sheet offset (I/U) & gentle wind flutter
   if (handle.sailPivot) {
     const relWind = windAngle - boatHeading;
-    const swing = Math.sin(relWind) * 0.45 * Math.max(0.2, sailTrim);
+    const swing = Math.sin(relWind) * 0.45 * Math.max(0.2, sailTrim) + sailSheetAngle * 0.45;
     const flutter = Math.sin(timeSec * 6.5) * 0.04 * (1 - sailTrim * 0.5);
     handle.sailPivot.rotation.y = swing + flutter;
     handle.sailPivot.visible = sailTrim > 0.04 || handle.spec.propulsion === 'sail';
@@ -454,5 +503,22 @@ export function updateBoatVisuals(
   // Navigation lights brighten visibly at night
   for (const nl of handle.navLights) {
     nl.visible = isNight;
+  }
+
+  // Distress smoke, flare & waving crew animation
+  handle.distressGroup.visible = inDistress;
+  if (inDistress) {
+    handle.smokePuffs.forEach((puff, idx) => {
+      const cycle = (timeSec * 0.8 + idx * 0.25) % 1;
+      puff.position.y = 0.8 + cycle * 4.2;
+      puff.position.x = Math.sin(timeSec * 1.8 + idx) * 0.35;
+      puff.scale.setScalar(0.6 + cycle * 1.4);
+    });
+    const flareCycle = (timeSec * 1.4) % 1;
+    handle.flareBeacon.position.y = 2.0 + flareCycle * 5.5;
+    handle.flareBeacon.scale.setScalar(1.25 - flareCycle * 0.5);
+    handle.crewArms.forEach((arm, idx) => {
+      arm.rotation.z = Math.sin(timeSec * 9 + idx * Math.PI) * 0.85;
+    });
   }
 }

@@ -94,6 +94,39 @@ export const CAREER_MEDALS: MedalDef[] = [
   },
 ];
 
+export const CAPTAIN_DISTINCTIONS: MedalDef[] = [
+  {
+    id: 'dist-capitaine-prudent',
+    name: 'Capitaine prudent',
+    description: 'A enchaîné 3 missions réussies sans avarie ni accident en mer.',
+    conditionText: '3 missions consécutives sans accident',
+  },
+  {
+    id: 'dist-expert-sauvetage',
+    name: 'Expert du sauvetage',
+    description: 'Interventions de secours réussies lors d’appels VHF critiques.',
+    conditionText: 'Réussir 5 opérations de sauvetage',
+  },
+  {
+    id: 'dist-maitre-traversees',
+    name: 'Maître des traversées',
+    description: 'A parcouru le Canal de la Tortue et les côtes du Nord sur de longues distances.',
+    conditionText: 'Parcourir 30 MN et visiter 8 ports',
+  },
+  {
+    id: 'dist-heros-mer',
+    name: 'Héros de la mer',
+    description: 'Reconnu par Wildin, Willy et Dieudius pour son courage face à la tempête.',
+    conditionText: 'Confiance ≥ 30 avec les capitaines & 2 sauvetages VHF',
+  },
+  {
+    id: 'dist-navigateur-experimente',
+    name: 'Navigateur expérimenté',
+    description: 'A atteint le niveau avancé/expert avec maîtrise complète du navire.',
+    conditionText: 'Atteindre 400 de réputation maritime',
+  },
+];
+
 export function getProductById(id: string): TradeProduct | undefined {
   return TRADE_PRODUCTS.find((p) => p.id === id);
 }

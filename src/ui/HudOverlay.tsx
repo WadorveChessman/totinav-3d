@@ -11,31 +11,58 @@ import {
   Map as MapIcon,
   MessageSquare,
   Pause,
+  Radio,
+  RotateCcw,
   Smartphone,
   Volume2,
   VolumeX,
   Wind,
+  Wrench,
 } from 'lucide-react';
 import { getBoatById } from '../data/boatsData';
+import { getDifficultyProfile } from '../difficulty/difficultySystem';
 import { HudTelemetrySnapshot } from '../engine/SceneManager';
-import { CameraMode, Mission, PlayerCareerState } from '../types/game';
+import {
+  ActiveIncident,
+  CameraMode,
+  DifficultyTier,
+  DistressEvent,
+  Mission,
+  PlayerCareerState,
+  VhfRadioLog,
+} from '../types/game';
 import { MobileControls } from './MobileControls';
 import { RadarMinimap } from './RadarMinimap';
 
 interface HudOverlayProps {
   hud: HudTelemetrySnapshot;
   career: PlayerCareerState;
+  difficultyTier: DifficultyTier;
+  activeIncident: ActiveIncident | null;
+  activeDistress: DistressEvent | null;
+  vhfLogs: VhfRadioLog[];
   cameraMode: CameraMode;
   muted: boolean;
   onToggleMute: () => void;
   onCycleCamera: (mode?: CameraMode) => void;
+  onRecenterCamera: () => void;
   onOpenPort: (portId: string) => void;
   onOpenPassport: () => void;
   onOpenPause: () => void;
+  onUseRepairKit: () => void;
+  onOpenAssistance: () => void;
+  onOpenVhfModal: () => void;
+  onOpenRescueOp: () => void;
   onFishAction: () => void;
   onRescueAction: (mission: Mission) => void;
   onHailCaptain: () => void;
-  onTouchControl: (throttle: number, rudder: number, sailTrimDelta: number) => void;
+  onTouchControl: (
+    throttle: number,
+    rudder: number,
+    sailTrimDelta: number,
+    brake?: boolean,
+    sailSheetDelta?: number
+  ) => void;
   onSetThrottle: (v: number) => void;
   onSetSailTrim: (v: number) => void;
   toastMessage: string | null;
@@ -44,13 +71,22 @@ interface HudOverlayProps {
 export const HudOverlay: React.FC<HudOverlayProps> = ({
   hud,
   career,
+  difficultyTier,
+  activeIncident,
+  activeDistress,
+  vhfLogs,
   cameraMode,
   muted,
   onToggleMute,
   onCycleCamera,
+  onRecenterCamera,
   onOpenPort,
   onOpenPassport,
   onOpenPause,
+  onUseRepairKit,
+  onOpenAssistance,
+  onOpenVhfModal,
+  onOpenRescueOp,
   onFishAction,
   onRescueAction,
   onHailCaptain,
@@ -76,8 +112,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   }, []);
 
   const showTouchPad = touchPadOverride ?? isNarrowViewport;
-
   const boat = getBoatById(career.activeBoatId);
+  const diffProfile = getDifficultyProfile(difficultyTier);
   const hullPct = Math.round((hud.hull / Math.max(1, hud.maxHull)) * 100);
   const fuelPct = hud.maxFuel > 0 ? Math.round((hud.fuel / hud.maxFuel) * 100) : 100;
 
@@ -87,11 +123,22 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
   };
 
-  // Check if player is near an active rescue mission target
+  // Check if player is near an active port rescue mission target
   const nearbyRescueMission = career.activeMissions.find((m) => {
     if (m.category !== 'secours' || !m.targetCoords) return false;
     return Math.hypot(hud.playerX - m.targetCoords.x, hud.playerZ - m.targetCoords.z) < 40;
   });
+
+  // Check if player is near an active VHF Distress Event vessel in the 3D world
+  const distToVhfVessel = activeDistress
+    ? Math.hypot(hud.playerX - activeDistress.x, hud.playerZ - activeDistress.z)
+    : Infinity;
+  const nearVhfDistress =
+    activeDistress &&
+    (activeDistress.phase === 'player-en-route' ||
+      activeDistress.phase === 'player-on-scene' ||
+      activeDistress.phase === 'incoming') &&
+    distToVhfVessel <= 36;
 
   const weatherBadgeColor =
     hud.weather.level === 'FAVORABLE'
@@ -101,6 +148,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         : hud.weather.level === 'DÉFAVORABLE'
           ? 'text-amber-300'
           : 'text-rose-400';
+
+  const latestVhf = vhfLogs[0] || null;
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none">
@@ -129,10 +178,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       ))}
 
-      {/* Unified Top HUD Header Row (prevents overlap on narrow mobile screens) */}
+      {/* Unified Top HUD Header Row */}
       <div className="absolute top-2.5 inset-x-2.5 sm:top-4 sm:inset-x-4 flex items-start justify-between gap-2 pointer-events-none">
-        {/* Top-Left Compact Navigation Telemetry Cluster */}
-        <div className="flex flex-col gap-2 pointer-events-auto min-w-0 max-w-[66vw] sm:max-w-none">
+        {/* Top-Left Navigation Telemetry & Active Alerts */}
+        <div className="flex flex-col gap-1.5 pointer-events-auto min-w-0 max-w-[66vw] sm:max-w-sm">
           <div className="rounded-xl border border-sky-400/25 bg-[#061826]/90 px-2.5 py-2 sm:px-3.5 sm:py-2.5 shadow-lg">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 sm:gap-x-4">
               <div>
@@ -156,7 +205,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
             </div>
 
-            {/* Hull & Fuel Bars + Weather/Time line */}
+            {/* Hull & Fuel/Sail Bars */}
             <div className="mt-1.5 sm:mt-2 grid grid-cols-2 gap-2 sm:gap-2.5 text-[10px] sm:text-[11px]">
               <div>
                 <div className="flex justify-between text-slate-300 mb-0.5">
@@ -173,7 +222,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
               <div>
                 <div className="flex justify-between text-slate-300 mb-0.5">
-                  <span>{hud.maxFuel > 0 ? 'Carburant' : 'Prop. Voile'}</span>
+                  <span>{hud.maxFuel > 0 ? 'Carburant' : 'Voilure'}</span>
                   <span className="font-mono-tabular">
                     {hud.maxFuel > 0 ? `${fuelPct}%` : `${Math.round(hud.sailTrim * 100)}%`}
                   </span>
@@ -196,22 +245,82 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono-tabular">{formatClock(hud.timeOfDayHours)}</span>
-              <span className="hidden sm:inline text-slate-400">({hud.dayPhaseLabel})</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-teal-300 font-medium">{diffProfile.label}</span>
             </div>
           </div>
 
           {/* Active Mission Compact Reminder */}
           {career.activeMissions.length > 0 && (
-            <div className="rounded-lg border border-amber-400/30 bg-[#171206]/90 px-2.5 py-1.5 text-[11px] sm:text-xs text-amber-100 max-w-xs">
+            <div className="rounded-lg border border-amber-400/30 bg-[#171206]/90 px-2.5 py-1.5 text-[11px] sm:text-xs text-amber-100">
               <span className="font-semibold text-amber-300">Mission :</span>{' '}
               {career.activeMissions[0].title}
             </div>
+          )}
+
+          {/* Active VHF Distress Status Strip */}
+          {activeDistress && activeDistress.phase !== 'resolved' && activeDistress.phase !== 'failed' && (
+            <button
+              type="button"
+              onClick={nearVhfDistress ? onOpenRescueOp : onOpenVhfModal}
+              className="text-left rounded-lg border border-rose-400/60 bg-[#250b14]/92 hover:bg-[#33101d] px-2.5 py-1.5 text-[11px] text-rose-100 shadow-md transition-colors cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-rose-300 flex items-center gap-1">
+                  <Radio className="w-3.5 h-3.5" />
+                  SOS · {activeDistress.localityName}
+                </span>
+                <span className="font-mono-tabular font-semibold text-amber-300">
+                  {Math.round(activeDistress.timeRemainingSec)}s
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-200 mt-0.5 truncate">
+                {activeDistress.phase === 'player-towing'
+                  ? `Remorquage en cours → rejoignez un port (${activeDistress.localityName})`
+                  : activeDistress.phase === 'npc-dispatched'
+                    ? `Secours engagé · ${activeDistress.vesselName}`
+                    : `${activeDistress.vesselName} (${(distToVhfVessel * 0.025).toFixed(1)} MN)`}
+              </div>
+            </button>
+          )}
+
+          {/* Latest VHF Radio Log Line */}
+          {latestVhf && (
+            <button
+              type="button"
+              onClick={onOpenAssistance}
+              className="hidden sm:block text-left rounded-lg border border-sky-400/25 bg-[#051828]/88 hover:bg-[#092740] px-2.5 py-1 text-[10px] text-sky-100 truncate cursor-pointer"
+              title={latestVhf.message}
+            >
+              <span className="text-amber-300 font-semibold">VHF {latestVhf.sender} :</span>{' '}
+              {latestVhf.message}
+            </button>
           )}
         </div>
 
         {/* Top-Right Compact Utility Toolbar & Minimap */}
         <div className="flex flex-col items-end gap-2 pointer-events-auto shrink-0">
-          <div className="flex flex-wrap justify-end gap-1 sm:gap-1.5 max-w-[30vw] sm:max-w-none">
+          <div className="flex flex-wrap justify-end gap-1 sm:gap-1.5 max-w-[34vw] sm:max-w-none">
+            <button
+              type="button"
+              onClick={onOpenAssistance}
+              aria-label="Demander assistance maritime"
+              title="Demander assistance maritime (Wildin, Willy, Dieudius)"
+              className="h-8 sm:h-10 px-2 sm:px-2.5 rounded-lg border border-amber-400/50 bg-[#1a1506]/90 hover:bg-[#2a220b] text-amber-200 flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer"
+            >
+              <Radio className="w-3.5 h-3.5 text-amber-300" />
+              <span className="hidden md:inline">Assistance</span>
+            </button>
+            <button
+              type="button"
+              onClick={onUseRepairKit}
+              aria-label="Utiliser un kit de réparation"
+              title="Kit de réparation [F]"
+              className="h-8 sm:h-10 px-2 rounded-lg border border-emerald-400/40 bg-[#06221c]/90 hover:bg-[#0b332b] text-emerald-200 flex items-center gap-1 text-[11px] font-mono-tabular font-semibold transition-colors cursor-pointer"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>{career.repairKits}</span>
+            </button>
             <button
               type="button"
               onClick={() => setTouchPadOverride(!showTouchPad)}
@@ -260,7 +369,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               type="button"
               onClick={onOpenPause}
               aria-label="Mettre en pause"
-              title="Pause [P / Echap]"
+              title="Pause [Echap]"
               className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg border border-sky-400/25 bg-[#061826]/88 text-slate-200 hover:bg-[#0b2a42] flex items-center justify-center transition-colors cursor-pointer"
             >
               <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -275,16 +384,53 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 headingDeg={hud.headingDeg}
                 npcPositions={hud.npcPositions}
                 activeMissions={career.activeMissions}
+                activeDistress={activeDistress}
               />
             </div>
           )}
         </div>
       </div>
 
-      {/* Contextual Action Prompts (Dock at Port, Fish, Rescue, Hail Captain) */}
+      {/* Active Incident Alert Banner (Non-blocking, offers immediate Kit [F] & VHF Assistance) */}
+      {activeIncident && (
+        <div
+          data-testid="active-incident-banner"
+          className="fixed top-28 sm:top-24 left-1/2 -translate-x-1/2 z-30 w-[92vw] max-w-md rounded-xl border border-rose-400/65 bg-[#230b12]/95 px-3.5 py-2.5 text-xs text-rose-100 shadow-2xl pointer-events-auto"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <strong className="text-rose-300">{activeIncident.title}</strong>
+            {activeIncident.floodLevel > 0 && (
+              <span className="font-mono-tabular text-amber-300">
+                Eau : {Math.round(activeIncident.floodLevel)}%
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-200 mt-0.5">{activeIncident.description}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {career.repairKits > 0 && activeIncident.type !== 'manque-carburant' && (
+              <button
+                type="button"
+                onClick={onUseRepairKit}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-[11px] cursor-pointer"
+              >
+                Réparer [F] ({career.repairKits})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenAssistance}
+              className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-[11px] cursor-pointer"
+            >
+              Demander assistance maritime
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Contextual Action Prompts (Dock at Port, Fish, VHF Rescue, Port Mission Rescue, Hail Captain) */}
       <div
         className={`fixed left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 pointer-events-auto z-20 max-w-[92vw] ${
-          dockCollapsed ? 'bottom-12' : showTouchPad ? 'bottom-52 sm:bottom-24' : 'bottom-28 sm:bottom-24'
+          dockCollapsed ? 'bottom-12' : showTouchPad ? 'bottom-52 sm:bottom-24' : 'bottom-24'
         }`}
       >
         {hud.canDockPort && (
@@ -294,7 +440,20 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm shadow-xl transition-colors whitespace-nowrap cursor-pointer"
           >
             <Anchor className="w-4 h-4" />
-            Accoster à {hud.canDockPort.name} [E]
+            {activeDistress?.phase === 'player-towing'
+              ? `Mettre en sûreté à ${hud.canDockPort.name} [E]`
+              : `Accoster à ${hud.canDockPort.name} [E]`}
+          </button>
+        )}
+
+        {nearVhfDistress && activeDistress && (
+          <button
+            type="button"
+            onClick={onOpenRescueOp}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-semibold text-sm shadow-xl transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <LifeBuoy className="w-4 h-4" />
+            Porter secours ({activeDistress.vesselName})
           </button>
         )}
 
@@ -334,7 +493,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Transient Event Toast */}
       {toastMessage && (
-        <div className="fixed top-24 sm:top-20 left-1/2 -translate-x-1/2 z-30 rounded-xl border border-teal-400/45 bg-[#06222c]/95 px-4 py-2 text-xs sm:text-sm font-medium text-teal-100 shadow-xl pointer-events-none max-w-[90vw] text-center">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-30 rounded-xl border border-teal-400/45 bg-[#06222c]/95 px-4 py-2 text-xs sm:text-sm font-medium text-teal-100 shadow-xl pointer-events-none max-w-[90vw] text-center">
           {toastMessage}
         </div>
       )}
@@ -348,11 +507,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Mobile Touch Virtual Joystick & Pedals */}
       {showTouchPad && (
-        <MobileControls propulsion={boat.propulsion} onControlChange={onTouchControl} />
+        <MobileControls
+          propulsion={boat.propulsion}
+          onControlChange={onTouchControl}
+          onCycleCamera={() => onCycleCamera()}
+          onOpenPause={onOpenPause}
+        />
       )}
 
       {/* Collapsible Unified Bottom Control Dock */}
-      <div className="fixed bottom-2.5 sm:bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-auto max-w-[95vw]">
+      <div className="fixed bottom-2 sm:bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-auto max-w-[96vw]">
         <button
           type="button"
           onClick={() => setDockCollapsed((c) => !c)}
@@ -364,7 +528,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
         {!dockCollapsed && (
           <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 rounded-xl border border-sky-400/25 bg-[#061826]/92 px-3 py-1.5 sm:px-3.5 sm:py-2 shadow-xl">
-            {/* Throttle / Sail Trim Sliders (compact on mobile when touch pedals are active) */}
             {(boat.propulsion === 'motor' || boat.propulsion === 'hybrid') && (
               <label className={`${showTouchPad ? 'hidden sm:flex' : 'flex'} items-center gap-2 text-xs text-slate-200`}>
                 <span className="text-[11px] text-slate-400">Moteur</span>
@@ -382,7 +545,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
             {(boat.propulsion === 'sail' || boat.propulsion === 'hybrid') && (
               <label className={`${showTouchPad ? 'hidden sm:flex' : 'flex'} items-center gap-2 text-xs text-slate-200`}>
-                <span className="text-[11px] text-slate-400">Voile</span>
+                <span className="text-[11px] text-slate-400">Voilure [O/P]</span>
                 <input
                   type="range"
                   min={0}
@@ -395,7 +558,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </label>
             )}
 
-            {/* 3 Camera Modes */}
+            {/* 3 Camera Modes + Recenter [R] */}
             <div className="flex items-center gap-1 rounded-lg bg-[#092338] p-0.5 border border-slate-700/60">
               <Camera className="w-3.5 h-3.5 text-sky-300 mx-1 sm:mx-1.5" />
               {(
@@ -418,11 +581,20 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   {cam.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={onRecenterCamera}
+                title="Recentrer la caméra [R]"
+                aria-label="Recentrer la caméra"
+                className="p-1 rounded-md text-slate-300 hover:text-white hover:bg-slate-700/60 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
             </div>
 
             {hud.nearestPort && (
               <div className="hidden md:flex items-center gap-1.5 text-[11px] text-slate-300 pl-1 border-l border-slate-700">
-                <span>Port proche :</span>
+                <span>Port :</span>
                 <strong className="text-sky-200">{hud.nearestPort.name}</strong>
                 <span className="font-mono-tabular text-slate-400">({hud.nearestPortDistNm} MN)</span>
               </div>

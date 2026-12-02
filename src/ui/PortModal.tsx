@@ -33,6 +33,7 @@ interface PortModalProps {
   onCustomizeBoat: (boatId: string, custom: BoatCustomization) => void;
   onRepairHull: () => void;
   onRefuel: () => void;
+  onBuyRepairKit: () => void;
   onToggleInsurance: () => void;
   onUpgradeFishingGear: () => void;
   onSailToPortRoute: (portId: string) => void;
@@ -58,6 +59,7 @@ export const PortModal: React.FC<PortModalProps> = ({
   onCustomizeBoat,
   onRepairHull,
   onRefuel,
+  onBuyRepairKit,
   onToggleInsurance,
   onUpgradeFishingGear,
   onSailToPortRoute,
@@ -177,12 +179,12 @@ export const PortModal: React.FC<PortModalProps> = ({
 
                 <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-3.5 flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="text-xs text-slate-400">Entretien &amp; Carburant</div>
+                    <div className="text-xs text-slate-400">Entretien &amp; Kits Réparation</div>
                     <div className="text-xs text-slate-200 mt-0.5 font-mono-tabular">
-                      Coque {Math.round(hull)}/{activeBoat.maxHull} · Fuel {Math.round(fuel)}L
+                      Coque {Math.round(hull)}/{activeBoat.maxHull} · Fuel {Math.round(fuel)}L · Kits : {career.repairKits ?? 2}
                     </div>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     {repairCost > 0 && (
                       <button
                         type="button"
@@ -203,6 +205,13 @@ export const PortModal: React.FC<PortModalProps> = ({
                         Plein ({refuelCost})
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={onBuyRepairKit}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-xs text-white font-medium cursor-pointer"
+                    >
+                      +1 Kit [F] (280)
+                    </button>
                   </div>
                 </div>
 

@@ -182,12 +182,18 @@ export interface NpcBoatState {
   targetSpeed: number;
   routeIndex: number;
   waypointIndex: number;
-  state: 'sailing' | 'approaching-port' | 'docked';
+  state: 'sailing' | 'approaching-port' | 'docked' | 'distress' | 'rescue-intercept' | 'towing-to-port';
   dockTimer: number;
   pitch: number;
   roll: number;
   cargoValue: number;
   simplifiedFar: boolean;
+  distressEventId?: string;
+  rescueTargetNpcId?: string;
+  rescueTargetPos?: { x: number; z: number };
+  rescuePortId?: string;
+  isBusyOnMission?: boolean;
+  hullHealth?: number; // 0-100
 }
 
 export interface PlayerBoatState {
@@ -200,7 +206,8 @@ export interface PlayerBoatState {
   angularVelocity: number;
   throttle: number; // -0.5 to 1.0
   rudder: number; // -1 to 1
-  sailTrim: number; // 0 (furled) to 1 (full sail)
+  sailTrim: number; // 0 (furled) to 1 (full sail area / voilure)
+  sailSheetAngle: number; // -1 to 1 (border / choquer angle trim)
   speedKnots: number;
   fuel: number;
   hull: number;
@@ -237,10 +244,113 @@ export interface MedalDef {
   conditionText: string;
 }
 
+export type DifficultyTier = 'debutant' | 'intermediaire' | 'avance' | 'expert';
+
+export type IncidentType =
+  | 'panne-moteur'
+  | 'manque-carburant'
+  | 'coque-endommagee'
+  | 'echouement'
+  | 'voie-eau'
+  | 'perte-stabilite'
+  | 'passager-blesse'
+  | 'tempete'
+  | 'collision'
+  | 'perte-controle';
+
+export interface ActiveIncident {
+  id: string;
+  type: IncidentType;
+  title: string;
+  description: string;
+  severity: 'warning' | 'critical';
+  floodLevel: number; // 0 - 100
+  engineDisabled: boolean;
+  steeringDamaged: boolean;
+  timeBeforeWorsenSec: number;
+  createdAtSec: number;
+}
+
+export type AssistanceServiceType = 'conseils' | 'mecanique' | 'remorquage' | 'sauvetage' | 'escorte';
+
+export interface AssistanceQuote {
+  captainId: string;
+  captainName: string;
+  captainTitle: string;
+  specialty: string;
+  available: boolean;
+  unavailableReason?: string;
+  distanceNm: number;
+  etaSec: number;
+  successChancePct: number;
+  costGourdes: number;
+  riskWarning: string;
+  adviceText: string;
+}
+
+export type DistressPhase =
+  | 'incoming'
+  | 'player-en-route'
+  | 'player-on-scene'
+  | 'player-towing'
+  | 'npc-dispatched'
+  | 'resolved'
+  | 'failed';
+
+export interface DistressEvent {
+  id: string;
+  npcId: string;
+  vesselName: string;
+  captainName: string;
+  incidentType: IncidentType;
+  title: string;
+  vhfMessage: string;
+  creoleMessage: string;
+  localityName: string;
+  nearestPortId: string;
+  x: number;
+  z: number;
+  peopleOnBoard: number;
+  vesselHullPct: number;
+  weatherLevel: WeatherLevel;
+  timeRemainingSec: number;
+  maxTimeSec: number;
+  phase: DistressPhase;
+  assignedCaptainId?: string;
+  rescueMethod?: 'remorquage' | 'evacuation' | 'mecanique';
+  rewardGourdes: number;
+  rewardRep: number;
+  difficulty: DifficultyTier;
+  requiresPortReturn: boolean;
+}
+
+export interface VhfRadioLog {
+  id: string;
+  channel: string;
+  sender: string;
+  message: string;
+  timestamp: string;
+  urgent?: boolean;
+}
+
+export interface ShipwreckReport {
+  causeTitle: string;
+  summary: string;
+  weatherLevel: WeatherLevel;
+  boatName: string;
+  hullAtIncident: number;
+  fuelAtIncident: number;
+  cargoLostValue: number;
+  missionsFailedCount: number;
+  repairAndTowCost: number;
+  repDelta: number;
+  preventionAdvice: string[];
+}
+
 export interface LogbookEntry {
   id: string;
   timestamp: string;
-  type: 'voyage' | 'trade' | 'mission' | 'rescue' | 'discovery' | 'career';
+  type: 'voyage' | 'trade' | 'mission' | 'rescue' | 'discovery' | 'career' | 'incident';
   summary: string;
   gourdesDelta?: number;
 }
@@ -256,9 +366,14 @@ export interface PlayerCareerState {
   visitedPortIds: string[];
   discoveredZoneIds: string[];
   earnedMedalIds: string[];
+  earnedDistinctionIds: string[];
   activeMissions: Mission[];
   completedMissionsCount: number;
   rescuesCount: number;
+  failedRescuesCount: number;
+  cleanMissionsStreak: number;
+  repairKits: number;
+  captainTrust: Record<string, number>;
   fishCaughtKg: number;
   totalDistanceNm: number;
   totalProfitGourdes: number;
@@ -276,4 +391,5 @@ export interface SaveFileV6 {
   graphicsQuality: GraphicsQuality;
   playerPos: { x: number; z: number; heading: number; fuel: number; hull: number };
   career: PlayerCareerState;
+  activeDistress?: DistressEvent | null;
 }

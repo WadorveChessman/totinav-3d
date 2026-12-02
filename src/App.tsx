@@ -3,6 +3,11 @@ import { getBoatById } from './data/boatsData';
 import { TRADE_PRODUCTS } from './data/economyData';
 import { EXPLORATION_ZONES, FISHING_ZONES, LOCALITIES, getLocalityById } from './data/worldData';
 import {
+  getCaptainDifficultyTier,
+  evaluateEarnedDistinctions,
+  getDifficultyProfile,
+} from './difficulty/difficultySystem';
+import {
   PortMarketStock,
   applyNpcTradeImpact,
   buyCargoProduct,
@@ -12,6 +17,20 @@ import {
 } from './economy/marketSystem';
 import { HudTelemetrySnapshot, SceneManager } from './engine/SceneManager';
 import { evaluateEarnedMedals } from './missions/missionManager';
+import { generateDistressEventFromFleet, findNearestLocality } from './rescue/distressEventManager';
+import { applyFieldRepairKit, buildIncident, stepPlayerIncident } from './rescue/incidentManager';
+import { evaluateAssistanceQuotes, resolveDispatchOutcome } from './rescue/rescueAI';
+import { stepDistressTimer } from './rescue/rescueMissionManager';
+import {
+  applyRescueFailureConsequences,
+  applyRescueSuccessRewards,
+  buildShipwreckReport,
+} from './rescue/rescueRewards';
+import {
+  createVhfEntry,
+  formatCaptainDispatchTransmission,
+  formatRescueCompletionTransmission,
+} from './rescue/vhfSystem';
 import {
   createDefaultSave,
   exportSaveAsJson,
@@ -20,23 +39,33 @@ import {
   persistSaveToStorage,
 } from './storage/saveManager';
 import {
+  ActiveIncident,
+  AssistanceQuote,
+  AssistanceServiceType,
   BoatCustomization,
   CameraMode,
+  DistressEvent,
   GameScreenState,
   GraphicsQuality,
   Mission,
   NpcBoatState,
   PlayerCareerState,
   SaveFileV6,
+  ShipwreckReport,
+  VhfRadioLog,
   WeatherLevel,
 } from './types/game';
 import { createInitialWeather } from './weather/weatherSystem';
+import { AssistanceModal } from './ui/AssistanceModal';
 import { HudOverlay } from './ui/HudOverlay';
 import { OfflineIndicator } from './ui/OfflineIndicator';
 import { PassportModal } from './ui/PassportModal';
 import { PauseModal } from './ui/PauseModal';
 import { PortModal } from './ui/PortModal';
+import { RescueOperationModal } from './ui/RescueOperationModal';
+import { ShipwreckReportModal } from './ui/ShipwreckReportModal';
 import { TitleScreen } from './ui/TitleScreen';
+import { VhfRadioModal } from './ui/VhfRadioModal';
 
 function createInitialHud(save: SaveFileV6): HudTelemetrySnapshot {
   const boat = getBoatById(save.career.activeBoatId);
@@ -49,6 +78,8 @@ function createInitialHud(save: SaveFileV6): HudTelemetrySnapshot {
     maxHull: boat.maxHull,
     throttle: 0,
     sailTrim: boat.propulsion === 'sail' || boat.propulsion === 'hybrid' ? 0.75 : 0,
+    sailSheetAngle: 0,
+    isBraking: false,
     isGrounded: false,
     weather: createInitialWeather(save.weatherLevel),
     timeOfDayHours: save.timeOfDayHours,
@@ -60,11 +91,20 @@ function createInitialHud(save: SaveFileV6): HudTelemetrySnapshot {
     activeFishingZone: null,
     activeExplorationZone: null,
     nearbyCaptain: null,
+    isTowingNpcId: null,
+    nearDistressedNpc: null,
     playerX: save.playerPos.x,
     playerZ: save.playerPos.z,
     npcPositions: [],
     projectedLabels: [],
   };
+}
+
+interface PendingPlayerAssist {
+  captainId: string;
+  captainName: string;
+  service: AssistanceServiceType;
+  quote: AssistanceQuote;
 }
 
 export default function App() {
@@ -91,11 +131,28 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [migrationNotice] = useState<string | null>(initialLoad.current.migrationMessage || null);
 
+  // Integrated Gameplay Modules States
+  const [activeIncident, setActiveIncident] = useState<ActiveIncident | null>(null);
+  const [activeDistress, setActiveDistress] = useState<DistressEvent | null>(
+    initialSave.activeDistress ?? null
+  );
+  const [showVhfModal, setShowVhfModal] = useState(false);
+  const [showAssistanceModal, setShowAssistanceModal] = useState(false);
+  const [showRescueOpModal, setShowRescueOpModal] = useState(false);
+  const [vhfLogs, setVhfLogs] = useState<VhfRadioLog[]>([
+    createVhfEntry('Station Port-de-Paix', 'Canal 16 actif sur tout le Canal de la Tortue.', false, 'CH 16 · Veille'),
+  ]);
+  const [shipwreckReport, setShipwreckReport] = useState<ShipwreckReport | null>(null);
+
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<SceneManager | null>(null);
   const toastTimerRef = useRef<number>(0);
+  const distressSpawnTimerRef = useRef<number>(0);
+  const simElapsedSecRef = useRef<number>(0);
+  const pendingPlayerAssistRef = useRef<PendingPlayerAssist | null>(null);
+  const distressQuoteMapRef = useRef<Record<string, AssistanceQuote>>({});
 
-  // Latest mutable refs for 60Hz scene callbacks without re-mounting WebGL
+  // Latest mutable refs for intervals & 60Hz scene callbacks
   const careerRef = useRef(career);
   careerRef.current = career;
   const screenStateRef = useRef(screenState);
@@ -104,57 +161,80 @@ export default function App() {
   qualityRef.current = quality;
   const hudRef = useRef(hud);
   hudRef.current = hud;
+  const activeIncidentRef = useRef(activeIncident);
+  activeIncidentRef.current = activeIncident;
+  const activeDistressRef = useRef(activeDistress);
+  activeDistressRef.current = activeDistress;
+
+  const difficultyTier = getCaptainDifficultyTier(career);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3600);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
   }, []);
 
-  const addLog = useCallback((summary: string, type: PlayerCareerState['logbook'][0]['type'], gourdesDelta?: number) => {
-    setCareer((prev) => {
-      const next: PlayerCareerState = {
-        ...prev,
-        logbook: [
-          {
-            id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            timestamp: new Date().toISOString(),
-            type,
-            summary,
-            gourdesDelta,
-          },
-          ...prev.logbook.slice(0, 49),
-        ],
-      };
-      next.earnedMedalIds = evaluateEarnedMedals(next);
-      return next;
-    });
+  const pushVhfLog = useCallback((entry: VhfRadioLog) => {
+    setVhfLogs((prev) => [entry, ...prev.slice(0, 14)]);
   }, []);
 
-  const saveGameNow = useCallback((overrideCareer?: PlayerCareerState, overrideQuality?: GraphicsQuality) => {
-    const mgr = sceneRef.current;
-    const c = overrideCareer || careerRef.current;
-    const q = overrideQuality || qualityRef.current;
-    const snap = mgr
-      ? mgr.getPlayerSnapshot()
-      : {
-          x: hudRef.current.playerX,
-          z: hudRef.current.playerZ,
-          heading: (hudRef.current.headingDeg * Math.PI) / 180,
-          fuel: hudRef.current.fuel,
-          hull: hudRef.current.hull,
+  const addLog = useCallback(
+    (summary: string, type: PlayerCareerState['logbook'][0]['type'], gourdesDelta?: number) => {
+      setCareer((prev) => {
+        const next: PlayerCareerState = {
+          ...prev,
+          logbook: [
+            {
+              id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              timestamp: new Date().toISOString(),
+              type,
+              summary,
+              gourdesDelta,
+            },
+            ...prev.logbook.slice(0, 49),
+          ],
         };
-    const payload: SaveFileV6 = {
-      version: '6.6.6',
-      savedAt: new Date().toISOString(),
-      timeOfDayHours: mgr ? mgr.getTimeOfDay() : hudRef.current.timeOfDayHours,
-      weatherLevel: mgr ? mgr.getWeatherLevel() : hudRef.current.weather.level,
-      graphicsQuality: q,
-      playerPos: snap,
-      career: c,
-    };
-    persistSaveToStorage(payload, window.localStorage);
-  }, []);
+        next.earnedMedalIds = evaluateEarnedMedals(next);
+        next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const saveGameNow = useCallback(
+    (
+      overrideCareer?: PlayerCareerState,
+      overrideQuality?: GraphicsQuality,
+      overrideDistress?: DistressEvent | null
+    ) => {
+      const mgr = sceneRef.current;
+      const c = overrideCareer || careerRef.current;
+      const q = overrideQuality || qualityRef.current;
+      const d = overrideDistress === undefined ? activeDistressRef.current : overrideDistress;
+      const snap = mgr
+        ? mgr.getPlayerSnapshot()
+        : {
+            x: hudRef.current.playerX,
+            z: hudRef.current.playerZ,
+            heading: (hudRef.current.headingDeg * Math.PI) / 180,
+            fuel: hudRef.current.fuel,
+            hull: hudRef.current.hull,
+          };
+      const payload: SaveFileV6 = {
+        version: '6.6.6',
+        savedAt: new Date().toISOString(),
+        timeOfDayHours: mgr ? mgr.getTimeOfDay() : hudRef.current.timeOfDayHours,
+        weatherLevel: mgr ? mgr.getWeatherLevel() : hudRef.current.weather.level,
+        graphicsQuality: q,
+        playerPos: snap,
+        career: c,
+        activeDistress: d ?? null,
+      };
+      persistSaveToStorage(payload, window.localStorage);
+    },
+    []
+  );
 
   // Sync document.body.dataset.state & SceneManager screen state
   useEffect(() => {
@@ -167,6 +247,11 @@ export default function App() {
     const weight = getTotalCargoWeightKg(career.cargo);
     sceneRef.current?.setCargoWeight(weight);
   }, [career.cargo]);
+
+  // Sync activeIncident into SceneManager physics
+  useEffect(() => {
+    sceneRef.current?.setActiveIncident(activeIncident);
+  }, [activeIncident]);
 
   // Mount Three.js SceneManager ONCE
   useEffect(() => {
@@ -186,13 +271,13 @@ export default function App() {
       {
         onHudUpdate: (snapshot) => setHud(snapshot),
         onDistanceTravelled: (deltaNm) => {
-          setCareer((prev) => ({
-            ...prev,
-            totalDistanceNm: prev.totalDistanceNm + deltaNm,
-          }));
+          setCareer((prev) => {
+            const next = { ...prev, totalDistanceNm: prev.totalDistanceNm + deltaNm };
+            next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
+            return next;
+          });
         },
         onNpcDockedPort: (_npc: NpcBoatState, portId: string) => {
-          // NPCs gently participate in port supply/demand economy
           const prod = TRADE_PRODUCTS[Math.floor(Math.random() * TRADE_PRODUCTS.length)];
           setMarketStock((prev) => applyNpcTradeImpact(prev, portId, prod.id, Math.random() > 0.5 ? 2 : -2));
         },
@@ -217,29 +302,165 @@ export default function App() {
                 ...prev.logbook.slice(0, 49),
               ],
             };
-            // Complete active exploration mission if matching
             const expMission = next.activeMissions.find(
               (m) => m.category === 'exploration' && m.targetZoneName === zone.name
             );
             if (expMission) {
               next.activeMissions = next.activeMissions.filter((m) => m.id !== expMission.id);
               next.completedMissionsCount += 1;
+              next.cleanMissionsStreak = (next.cleanMissionsStreak ?? 0) + 1;
               next.gourdes += expMission.rewardGourdes;
               next.reputation += expMission.rewardRep;
             }
             next.earnedMedalIds = evaluateEarnedMedals(next);
+            next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
             sceneRef.current?.audio.playChime(true);
             showToast(`Découverte : ${zone.name} (+${zone.rewardGourdes} HTG) !`);
             return next;
           });
         },
+        onPlayerNpcCollision: (npc: NpcBoatState) => {
+          const colInc = buildIncident('collision', simElapsedSecRef.current);
+          setActiveIncident(colInc);
+          sceneRef.current?.setActiveIncident(colInc);
+          sceneRef.current?.audio.playChime(false);
+          showToast(`Collision avec ${npc.captain.name} ! Coque endommagée — utilisez [F] ou réparez.`);
+        },
+        onNpcArrivedRescueTarget: (rescuer: NpcBoatState) => {
+          // Case A: Player had requested assistance for themselves
+          const pendingAssist = pendingPlayerAssistRef.current;
+          if (pendingAssist && rescuer.id === pendingAssist.captainId && rescuer.rescueTargetNpcId === 'player') {
+            pendingPlayerAssistRef.current = null;
+            const outcome = resolveDispatchOutcome(pendingAssist.quote);
+            if (!outcome.succeeded) {
+              sceneRef.current?.releaseNpcCaptain(rescuer.id);
+              pushVhfLog(createVhfEntry(rescuer.captain.name, outcome.reason, true, 'CH 16 · Assistance'));
+              showToast(outcome.reason);
+              return;
+            }
+
+            const boat = getBoatById(careerRef.current.activeBoatId);
+            const snap = sceneRef.current?.getPlayerSnapshot();
+            if (pendingAssist.service === 'mecanique') {
+              if (snap) {
+                sceneRef.current?.applyExternalHullFuelUpdate(
+                  Math.min(boat.maxHull, snap.hull + boat.maxHull * 0.55),
+                  boat.maxFuel > 0 ? Math.min(boat.maxFuel, snap.fuel + boat.maxFuel * 0.4) : 0
+                );
+              }
+              setActiveIncident(null);
+              sceneRef.current?.releaseNpcCaptain(rescuer.id);
+              showToast(`${rescuer.captain.name} a réparé votre embarcation en mer !`);
+            } else if (pendingAssist.service === 'sauvetage') {
+              if (snap) {
+                sceneRef.current?.applyExternalHullFuelUpdate(Math.min(boat.maxHull, snap.hull + boat.maxHull * 0.65));
+              }
+              setActiveIncident(null);
+              sceneRef.current?.releaseNpcCaptain(rescuer.id);
+              showToast(`${rescuer.captain.name} a colmaté la voie d’eau et sécurisé votre bord !`);
+            } else if (pendingAssist.service === 'escorte') {
+              setActiveIncident(null);
+              sceneRef.current?.releaseNpcCaptain(rescuer.id);
+              showToast(`${rescuer.captain.name} vous escorte sur ce tronçon jusqu’au port voisin.`);
+            } else if (pendingAssist.service === 'remorquage') {
+              const portId = rescuer.rescuePortId || 'port-de-paix';
+              const port = getLocalityById(portId);
+              sceneRef.current?.teleportToPort(portId);
+              sceneRef.current?.refuelAndRepair(true, true);
+              setActiveIncident(null);
+              sceneRef.current?.releaseNpcCaptain(rescuer.id);
+              showToast(`${rescuer.captain.name} vous a remorqué jusqu’à ${port?.name || 'Port-de-Paix'}.`);
+            }
+
+            setCareer((prev) => {
+              const nextTrust = { ...(prev.captainTrust || {}) };
+              nextTrust[rescuer.id] = Math.min(100, (nextTrust[rescuer.id] ?? 10) + 10);
+              const next = { ...prev, captainTrust: nextTrust };
+              next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
+              return next;
+            });
+            pushVhfLog(createVhfEntry(rescuer.captain.name, outcome.reason, false, 'CH 16 · Assistance'));
+            sceneRef.current?.audio.playChime(true);
+            return;
+          }
+
+          // Case B: Rescuer dispatched to save a distressed NPC vessel
+          const curDistress = activeDistressRef.current;
+          if (curDistress && rescuer.rescueTargetNpcId === curDistress.npcId) {
+            const quote = distressQuoteMapRef.current[rescuer.id];
+            const outcome = quote ? resolveDispatchOutcome(quote) : { succeeded: true, reason: '' };
+            if (!outcome.succeeded) {
+              sceneRef.current?.releaseNpcCaptain(rescuer.id);
+              const reverted: DistressEvent = { ...curDistress, phase: 'player-en-route', assignedCaptainId: undefined };
+              setActiveDistress(reverted);
+              pushVhfLog(createVhfEntry(rescuer.captain.name, outcome.reason, true, 'CH 16 · Urgence'));
+              showToast(outcome.reason);
+              return;
+            }
+            sceneRef.current?.setCaptainTowingToPort(rescuer.id, curDistress.nearestPortId);
+            const portName = getLocalityById(curDistress.nearestPortId)?.name || curDistress.localityName;
+            pushVhfLog(
+              createVhfEntry(
+                rescuer.captain.name,
+                `« Contact établi avec ${curDistress.vesselName}. Remorquage vers ${portName} en cours ! »`,
+                false,
+                'CH 16 · Sauvetage'
+              )
+            );
+          }
+        },
+        onNpcCompletedTowPort: (rescuer: NpcBoatState, portId: string) => {
+          const curDistress = activeDistressRef.current;
+          if (!curDistress || rescuer.id !== curDistress.assignedCaptainId) return;
+          const portName = getLocalityById(portId)?.name || curDistress.localityName;
+          sceneRef.current?.clearNpcDistress(curDistress.npcId);
+          setActiveDistress(null);
+          setCareer((prev) => {
+            const next = applyRescueSuccessRewards(prev, curDistress, rescuer.id);
+            saveGameNow(next, undefined, null);
+            return next;
+          });
+          pushVhfLog(formatRescueCompletionTransmission(rescuer.captain.name, curDistress, portName, true));
+          sceneRef.current?.audio.playChime(true);
+          showToast(`${rescuer.captain.name} a ramené ${curDistress.vesselName} sain et sauf à ${portName} !`);
+        },
         onHullDestroyed: () => {
+          if (screenStateRef.current !== 'playing') return;
+          const p = sceneRef.current?.getPlayerSnapshot() || { hull: 0, fuel: 0, x: 0, z: 0, heading: 0 };
+          const inc = activeIncidentRef.current;
+          const causeTitle = inc ? inc.title : 'Avarie de Coque sur les Récifs';
+          const summary = inc
+            ? `Votre navire a cédé suite à : ${inc.title}. Les secours du Canal de la Tortue vous ont ramené à Port-de-Paix.`
+            : 'Votre embarcation a subi trop d’avaries sur les récifs. Les garde-côtes du Canal de la Tortue vous remorquent jusqu’à Port-de-Paix.';
+          const { report, nextCareer } = buildShipwreckReport(
+            careerRef.current,
+            causeTitle,
+            summary,
+            hudRef.current.weather.level,
+            p.hull,
+            p.fuel
+          );
+          setCareer(nextCareer);
+          setShipwreckReport(report);
+          setActiveIncident(null);
+          sceneRef.current?.setActiveIncident(null);
+          sceneRef.current?.setPlayerTowingNpc(null);
+          setShowVhfModal(false);
+          setShowAssistanceModal(false);
+          setShowRescueOpModal(false);
           setScreenState('gameover');
+          saveGameNow(nextCareer);
         },
       }
     );
 
     sceneRef.current = mgr;
+    if (initialSave.activeDistress && initialSave.activeDistress.phase !== 'resolved' && initialSave.activeDistress.phase !== 'failed') {
+      mgr.triggerNpcDistress(initialSave.activeDistress);
+      if (initialSave.activeDistress.phase === 'player-towing' && initialSave.activeDistress.rescueMethod === 'remorquage') {
+        mgr.setPlayerTowingNpc(initialSave.activeDistress.npcId);
+      }
+    }
     if (screenStateRef.current === 'playing') {
       mgr.setScreenState('playing');
     }
@@ -255,7 +476,96 @@ export default function App() {
       mgr.dispose();
       sceneRef.current = null;
     };
-  }, [saveGameNow, showToast]);
+  }, [saveGameNow, showToast, pushVhfLog]);
+
+  // 1-Hz Gameplay Supervisor Loop: Player Incidents & Progressive VHF Distress Events
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      if (screenStateRef.current !== 'playing') return;
+      const mgr = sceneRef.current;
+      if (!mgr) return;
+
+      simElapsedSecRef.current += 1;
+      const curCareer = careerRef.current;
+      const tier = getCaptainDifficultyTier(curCareer);
+      const diffProfile = getDifficultyProfile(tier);
+      const player = mgr.getPlayerBoatState();
+      const boat = getBoatById(curCareer.activeBoatId);
+      const cargoWeightKg = getTotalCargoWeightKg(curCareer.cargo);
+
+      // 1. Evaluate player incidents realistically
+      const incEval = stepPlayerIncident(
+        {
+          player,
+          boat,
+          weather: hudRef.current.weather,
+          tier,
+          cargoWeightKg,
+          collidedWithNpc: false,
+          elapsedSec: simElapsedSecRef.current,
+          activeIncident: activeIncidentRef.current,
+        },
+        1.0
+      );
+
+      if (incEval.incident?.id !== activeIncidentRef.current?.id || incEval.incident?.floodLevel !== activeIncidentRef.current?.floodLevel) {
+        setActiveIncident(incEval.incident);
+        mgr.setActiveIncident(incEval.incident);
+      }
+      if (incEval.hullDrain > 0) {
+        mgr.applyExternalHullFuelUpdate(player.hull - incEval.hullDrain);
+      }
+      if (incEval.warningMessage) {
+        showToast(incEval.warningMessage);
+        if (incEval.incident) mgr.audio.playChime(false);
+      }
+
+      // 2. Step or generate VHF Distress calls
+      const curDistress = activeDistressRef.current;
+      if (curDistress && curDistress.phase !== 'resolved' && curDistress.phase !== 'failed') {
+        const { next, timedOut } = stepDistressTimer(curDistress, 1.0);
+        if (timedOut) {
+          mgr.clearNpcDistress(curDistress.npcId);
+          if (curDistress.assignedCaptainId) {
+            mgr.releaseNpcCaptain(curDistress.assignedCaptainId);
+          }
+          mgr.setPlayerTowingNpc(null);
+          setActiveDistress(null);
+          setShowVhfModal(false);
+          setShowRescueOpModal(false);
+          if (curDistress.phase !== 'incoming') {
+            setCareer((prev) => {
+              const penalized = applyRescueFailureConsequences(prev, curDistress);
+              saveGameNow(penalized, undefined, null);
+              return penalized;
+            });
+            showToast(`Temps écoulé : le sauvetage de ${curDistress.vesselName} a échoué (-14 Rép.).`);
+          } else {
+            showToast(`L’appel VHF de ${curDistress.vesselName} s’est éteint dans la houle.`);
+          }
+          pushVhfLog(formatRescueCompletionTransmission('Canal 16', curDistress, curDistress.localityName, false));
+        } else {
+          setActiveDistress(next);
+        }
+      } else if (!curDistress) {
+        distressSpawnTimerRef.current += 1;
+        if (distressSpawnTimerRef.current >= diffProfile.distressIntervalSec) {
+          distressSpawnTimerRef.current = 0;
+          const fleet = mgr.getFleetSnapshot();
+          const newEvent = generateDistressEventFromFleet(fleet, hudRef.current.weather, tier);
+          if (newEvent && mgr.triggerNpcDistress(newEvent)) {
+            setActiveDistress(newEvent);
+            mgr.audio.playVhfDistressAlert();
+            pushVhfLog(createVhfEntry(newEvent.captainName, newEvent.vhfMessage, true));
+            setShowVhfModal(true);
+            saveGameNow(undefined, undefined, newEvent);
+          }
+        }
+      }
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [pushVhfLog, saveGameNow, showToast]);
 
   const handleStartGame = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) {
@@ -265,24 +575,79 @@ export default function App() {
     setScreenState('playing');
   }, []);
 
+  const handleUseRepairKit = useCallback(() => {
+    const mgr = sceneRef.current;
+    if (!mgr) return;
+    const curCareer = careerRef.current;
+    if ((curCareer.repairKits ?? 0) <= 0) {
+      showToast('Aucun kit de réparation en cale ! Achetez-en au port ou appelez assistance.');
+      return;
+    }
+    const boat = getBoatById(curCareer.activeBoatId);
+    const pState = mgr.getPlayerBoatState();
+    const res = applyFieldRepairKit(pState, boat, activeIncidentRef.current);
+    if (!res.repaired) {
+      showToast(res.message);
+      return;
+    }
+    mgr.applyExternalHullFuelUpdate(res.nextPlayer.hull);
+    setActiveIncident(res.nextIncident);
+    mgr.setActiveIncident(res.nextIncident);
+    setCareer((prev) => {
+      const next = { ...prev, repairKits: Math.max(0, (prev.repairKits ?? 1) - 1) };
+      saveGameNow(next);
+      return next;
+    });
+    mgr.audio.playChime(true);
+    showToast(res.message);
+  }, [saveGameNow, showToast]);
+
   const handleOpenPort = useCallback(
     (portId: string) => {
       const port = getLocalityById(portId);
       if (!port) return;
       sceneRef.current?.audio.playPortBell();
+
+      // If player is returning to port with a towed vessel or evacuated passengers, complete rescue!
+      const curDistress = activeDistressRef.current;
+      if (curDistress && curDistress.phase === 'player-towing') {
+        sceneRef.current?.setPlayerTowingNpc(null);
+        sceneRef.current?.clearNpcDistress(curDistress.npcId);
+        setActiveDistress(null);
+        pushVhfLog(formatRescueCompletionTransmission(careerRef.current.captainName, curDistress, port.name, true));
+        setCareer((prev) => {
+          const withRescue = applyRescueSuccessRewards(
+            { ...prev, cleanMissionsStreak: (prev.cleanMissionsStreak ?? 0) + 1 },
+            curDistress
+          );
+          const visited = withRescue.visitedPortIds.includes(portId)
+            ? withRescue.visitedPortIds
+            : [...withRescue.visitedPortIds, portId];
+          const next = { ...withRescue, visitedPortIds: visited };
+          next.earnedMedalIds = evaluateEarnedMedals(next);
+          next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
+          saveGameNow(next, undefined, null);
+          return next;
+        });
+        sceneRef.current?.audio.playChime(true);
+        showToast(`Sauvetage achevé au port de ${port.name} ! +${curDistress.rewardGourdes} HTG`);
+      } else {
+        setCareer((prev) => {
+          const visited = prev.visitedPortIds.includes(portId)
+            ? prev.visitedPortIds
+            : [...prev.visitedPortIds, portId];
+          const next = { ...prev, visitedPortIds: visited };
+          next.earnedMedalIds = evaluateEarnedMedals(next);
+          next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
+          saveGameNow(next);
+          return next;
+        });
+      }
+
       setDockedPortId(portId);
       setScreenState('port');
-      setCareer((prev) => {
-        const visited = prev.visitedPortIds.includes(portId)
-          ? prev.visitedPortIds
-          : [...prev.visitedPortIds, portId];
-        const next = { ...prev, visitedPortIds: visited };
-        next.earnedMedalIds = evaluateEarnedMedals(next);
-        saveGameNow(next);
-        return next;
-      });
     },
-    [saveGameNow]
+    [pushVhfLog, saveGameNow, showToast]
   );
 
   const handleCycleCamera = useCallback(
@@ -295,7 +660,8 @@ export default function App() {
     [cameraMode]
   );
 
-  // Global keyboard shortcuts (Title Enter/Space, Pause Esc/P, Dock E, Camera C, Mute M)
+  // Global keyboard shortcuts (Title Enter/Space, Esc Pause/Close, Dock E, Camera C, Recenter R, Kit F, Mute M)
+  // Note: P is reserved exclusively for Sail Trim Increase (augmenter la voilure)!
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -307,8 +673,14 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (showPassport) {
+      if (e.code === 'Escape') {
+        if (showRescueOpModal) {
+          setShowRescueOpModal(false);
+        } else if (showAssistanceModal) {
+          setShowAssistanceModal(false);
+        } else if (showVhfModal) {
+          setShowVhfModal(false);
+        } else if (showPassport) {
           setShowPassport(false);
         } else if (screenState === 'port') {
           setDockedPortId(null);
@@ -326,6 +698,12 @@ export default function App() {
           handleOpenPort(hudRef.current.canDockPort.id);
         } else if (e.code === 'KeyC') {
           handleCycleCamera();
+        } else if (e.code === 'KeyR') {
+          sceneRef.current?.recenterCamera();
+          setCameraMode('third-person');
+          showToast('Caméra recentrée.');
+        } else if (e.code === 'KeyF') {
+          handleUseRepairKit();
         } else if (e.code === 'KeyM') {
           const m = sceneRef.current?.audio.toggleMute() ?? false;
           setMuted(m);
@@ -335,7 +713,18 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screenState, showPassport, handleStartGame, handleOpenPort, handleCycleCamera]);
+  }, [
+    screenState,
+    showPassport,
+    showVhfModal,
+    showAssistanceModal,
+    showRescueOpModal,
+    handleStartGame,
+    handleOpenPort,
+    handleCycleCamera,
+    handleUseRepairKit,
+    showToast,
+  ]);
 
   // Gameplay Actions
   const handleFishAction = () => {
@@ -368,11 +757,11 @@ export default function App() {
         fishCaughtKg: prev.fishCaughtKg + kgCaught,
         reputation: prev.reputation + 8,
       };
-      // Complete active fishing mission if any
       const fishMission = next.activeMissions.find((m) => m.category === 'peche');
       if (fishMission) {
         next.activeMissions = next.activeMissions.filter((m) => m.id !== fishMission.id);
         next.completedMissionsCount += 1;
+        next.cleanMissionsStreak = (next.cleanMissionsStreak ?? 0) + 1;
         next.gourdes += fishMission.rewardGourdes;
         next.reputation += fishMission.rewardRep;
         showToast(`Pêche & Mission réussie : +${kgCaught} kg et +${fishMission.rewardGourdes} HTG !`);
@@ -380,6 +769,7 @@ export default function App() {
         showToast(`Pêche réussie à ${zone.name} : +${kgCaught} kg en cale !`);
       }
       next.earnedMedalIds = evaluateEarnedMedals(next);
+      next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
       return next;
     });
     sceneRef.current?.audio.playChime(true);
@@ -392,10 +782,12 @@ export default function App() {
         activeMissions: prev.activeMissions.filter((m) => m.id !== mission.id),
         completedMissionsCount: prev.completedMissionsCount + 1,
         rescuesCount: prev.rescuesCount + 1,
+        cleanMissionsStreak: (prev.cleanMissionsStreak ?? 0) + 1,
         gourdes: prev.gourdes + mission.rewardGourdes,
         reputation: prev.reputation + mission.rewardRep,
       };
       next.earnedMedalIds = evaluateEarnedMedals(next);
+      next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
       return next;
     });
     addLog(`Sauvetage réussi : ${mission.title}`, 'rescue', mission.rewardGourdes);
@@ -409,6 +801,220 @@ export default function App() {
     const line = npc.captain.dialogues[Math.floor(Math.random() * npc.captain.dialogues.length)];
     sceneRef.current?.audio.playPortBell();
     showToast(`${npc.captain.name} : ${line}`);
+  };
+
+  // Player Assistance Request Handler (Wildin, Willy, Dieudius)
+  const handleRequestAssistance = (service: AssistanceServiceType, quote: AssistanceQuote) => {
+    if (service === 'conseils') {
+      pushVhfLog(createVhfEntry(quote.captainName, quote.adviceText, false, 'CH 16 · Conseil'));
+      showToast(quote.adviceText);
+      setCareer((prev) => ({
+        ...prev,
+        captainTrust: {
+          ...(prev.captainTrust || {}),
+          [quote.captainId]: Math.min(100, (prev.captainTrust?.[quote.captainId] ?? 10) + 2),
+        },
+      }));
+      setShowAssistanceModal(false);
+      return;
+    }
+
+    if (!quote.available || career.gourdes < quote.costGourdes) return;
+    const mgr = sceneRef.current;
+    if (!mgr) return;
+
+    const nearestPort = findNearestLocality(hud.playerX, hud.playerZ);
+    const dispatched = mgr.dispatchNpcCaptain(
+      quote.captainId,
+      'player',
+      { x: hud.playerX, z: hud.playerZ },
+      nearestPort.id
+    );
+    if (!dispatched) {
+      showToast('Contact radio impossible avec ce capitaine actuellement.');
+      return;
+    }
+
+    pendingPlayerAssistRef.current = {
+      captainId: quote.captainId,
+      captainName: quote.captainName,
+      service,
+      quote,
+    };
+
+    const nextCareer = { ...career, gourdes: career.gourdes - quote.costGourdes };
+    setCareer(nextCareer);
+    saveGameNow(nextCareer);
+
+    const logEntry = formatCaptainDispatchTransmission(quote.captainId, quote.captainName, true, undefined, quote.etaSec);
+    pushVhfLog(logEntry);
+    mgr.audio.playVhfSquelch();
+    setShowAssistanceModal(false);
+    showToast(`${quote.captainName} met le cap vers vous (ETA ~${quote.etaSec}s).`);
+  };
+
+  // VHF Distress Decisions
+  const handleVhfIntervenePersonally = () => {
+    if (!activeDistress) return;
+    const nextDistress: DistressEvent = { ...activeDistress, phase: 'player-en-route' };
+    setActiveDistress(nextDistress);
+    setShowVhfModal(false);
+    pushVhfLog(
+      createVhfEntry(
+        career.captainName,
+        `« Ici ${career.captainName}, nous arrivons à votre secours vers ${activeDistress.localityName} ! »`,
+        false,
+        'CH 16 · Secours'
+      )
+    );
+    sceneRef.current?.audio.playVhfSquelch();
+    saveGameNow(undefined, undefined, nextDistress);
+    showToast(`Cap vers ${activeDistress.localityName} — suivez le repère SOS rouge sur le radar !`);
+  };
+
+  const handleVhfDispatchCaptain = (captainId: string) => {
+    if (!activeDistress || !sceneRef.current) return;
+    const quotes = evaluateAssistanceQuotes(
+      sceneRef.current.getFleetSnapshot(),
+      { x: activeDistress.x, z: activeDistress.z },
+      hud.weather,
+      'sauvetage',
+      career.captainTrust
+    );
+    const quote = quotes.find((q) => q.captainId === captainId);
+    if (!quote || !quote.available || career.gourdes < quote.costGourdes) return;
+
+    distressQuoteMapRef.current[captainId] = quote;
+    const ok = sceneRef.current.dispatchNpcCaptain(
+      captainId,
+      activeDistress.npcId,
+      { x: activeDistress.x, z: activeDistress.z },
+      activeDistress.nearestPortId
+    );
+    if (!ok) return;
+
+    const nextCareer = { ...career, gourdes: career.gourdes - quote.costGourdes };
+    const nextDistress: DistressEvent = {
+      ...activeDistress,
+      phase: 'npc-dispatched',
+      assignedCaptainId: captainId,
+    };
+    setCareer(nextCareer);
+    setActiveDistress(nextDistress);
+    setShowVhfModal(false);
+    pushVhfLog(formatCaptainDispatchTransmission(captainId, quote.captainName, true, undefined, quote.etaSec));
+    sceneRef.current.audio.playVhfSquelch();
+    saveGameNow(nextCareer, undefined, nextDistress);
+    showToast(`${quote.captainName} a pris la mer vers ${activeDistress.localityName} !`);
+  };
+
+  const handleVhfRefuse = () => {
+    if (!activeDistress) return;
+    setShowVhfModal(false);
+    const fleet = sceneRef.current?.getFleetSnapshot() || [];
+    const quotes = evaluateAssistanceQuotes(
+      fleet,
+      { x: activeDistress.x, z: activeDistress.z },
+      hud.weather,
+      'sauvetage',
+      career.captainTrust
+    );
+    const autoResponder = quotes.find((q) => q.available);
+
+    if (autoResponder && sceneRef.current) {
+      distressQuoteMapRef.current[autoResponder.captainId] = autoResponder;
+      sceneRef.current.dispatchNpcCaptain(
+        autoResponder.captainId,
+        activeDistress.npcId,
+        { x: activeDistress.x, z: activeDistress.z },
+        activeDistress.nearestPortId
+      );
+      const nextDistress: DistressEvent = {
+        ...activeDistress,
+        phase: 'npc-dispatched',
+        assignedCaptainId: autoResponder.captainId,
+      };
+      setActiveDistress(nextDistress);
+      pushVhfLog(
+        createVhfEntry(
+          autoResponder.captainName,
+          `« Puisque vous poursuivez votre route, je me déroute vers ${activeDistress.vesselName}. »`,
+          false,
+          'CH 16 · Trafic'
+        )
+      );
+      showToast(`Intervention refusée : ${autoResponder.captainName} prend le relais.`);
+      return;
+    }
+
+    // No captain available -> clear distress with modest reputation impact
+    sceneRef.current?.clearNpcDistress(activeDistress.npcId);
+    setCareer((prev) => {
+      const next = applyRescueFailureConsequences(prev, activeDistress, 8);
+      saveGameNow(next, undefined, null);
+      return next;
+    });
+    setActiveDistress(null);
+    showToast('Intervention refusée (-8 Rép.).');
+  };
+
+  const handleSelectRescueMethod = (method: 'remorquage' | 'evacuation' | 'mecanique') => {
+    if (!activeDistress || !sceneRef.current) return;
+    setShowRescueOpModal(false);
+
+    if (method === 'mecanique') {
+      if ((career.repairKits ?? 0) <= 0) {
+        showToast('Vous n’avez pas de kit de réparation !');
+        return;
+      }
+      sceneRef.current.clearNpcDistress(activeDistress.npcId);
+      const completed = activeDistress;
+      setActiveDistress(null);
+      setCareer((prev) => {
+        const next = applyRescueSuccessRewards(
+          {
+            ...prev,
+            repairKits: Math.max(0, (prev.repairKits ?? 1) - 1),
+            cleanMissionsStreak: (prev.cleanMissionsStreak ?? 0) + 1,
+          },
+          completed
+        );
+        saveGameNow(next, undefined, null);
+        return next;
+      });
+      pushVhfLog(formatRescueCompletionTransmission(career.captainName, completed, completed.localityName, true));
+      sceneRef.current.audio.playChime(true);
+      showToast(`Réparation en mer réussie ! +${completed.rewardGourdes} HTG`);
+      return;
+    }
+
+    if (method === 'evacuation') {
+      sceneRef.current.clearNpcDistress(activeDistress.npcId);
+      const nextDistress: DistressEvent = {
+        ...activeDistress,
+        phase: 'player-towing',
+        rescueMethod: 'evacuation',
+        timeRemainingSec: Math.max(activeDistress.timeRemainingSec, 110),
+      };
+      setActiveDistress(nextDistress);
+      saveGameNow(undefined, undefined, nextDistress);
+      sceneRef.current.audio.playChime(true);
+      showToast(`${activeDistress.peopleOnBoard} pers. évacuées à bord ! Accostez au port le plus proche !`);
+      return;
+    }
+
+    // remorquage physique
+    sceneRef.current.setPlayerTowingNpc(activeDistress.npcId);
+    const nextDistress: DistressEvent = {
+      ...activeDistress,
+      phase: 'player-towing',
+      rescueMethod: 'remorquage',
+      timeRemainingSec: Math.max(activeDistress.timeRemainingSec, 130),
+    };
+    setActiveDistress(nextDistress);
+    saveGameNow(undefined, undefined, nextDistress);
+    sceneRef.current.audio.playChime(true);
+    showToast(`Remorque amarrée ! Ramenez ${activeDistress.vesselName} vers ${activeDistress.localityName}.`);
   };
 
   // Port Actions
@@ -436,6 +1042,7 @@ export default function App() {
       return;
     }
     res.career.earnedMedalIds = evaluateEarnedMedals(res.career);
+    res.career.earnedDistinctionIds = evaluateEarnedDistinctions(res.career);
     setCareer(res.career);
     setMarketStock(res.marketStock);
     sceneRef.current?.audio.playChime(true);
@@ -463,10 +1070,12 @@ export default function App() {
         ...prev,
         activeMissions: prev.activeMissions.filter((m) => m.id !== mission.id),
         completedMissionsCount: prev.completedMissionsCount + 1,
+        cleanMissionsStreak: (prev.cleanMissionsStreak ?? 0) + 1,
         gourdes: prev.gourdes + mission.rewardGourdes,
         reputation: prev.reputation + mission.rewardRep,
       };
       next.earnedMedalIds = evaluateEarnedMedals(next);
+      next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
       saveGameNow(next);
       return next;
     });
@@ -501,6 +1110,7 @@ export default function App() {
       activeBoatId: boatId,
     };
     next.earnedMedalIds = evaluateEarnedMedals(next);
+    next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
     setCareer(next);
     sceneRef.current?.rebuildPlayerBoat(boatId, next.boatCustomizations[boatId]);
     sceneRef.current?.refuelAndRepair(true, true);
@@ -535,6 +1145,8 @@ export default function App() {
     }
     const next = { ...career, gourdes: career.gourdes - cost };
     setCareer(next);
+    setActiveIncident(null);
+    sceneRef.current?.setActiveIncident(null);
     sceneRef.current?.refuelAndRepair(false, true);
     saveGameNow(next);
     showToast('Coque réparée à 100%.');
@@ -549,9 +1161,30 @@ export default function App() {
     }
     const next = { ...career, gourdes: career.gourdes - cost };
     setCareer(next);
+    if (activeIncident?.type === 'manque-carburant') {
+      setActiveIncident(null);
+      sceneRef.current?.setActiveIncident(null);
+    }
     sceneRef.current?.refuelAndRepair(true, false);
     saveGameNow(next);
     showToast('Réservoir rempli.');
+  };
+
+  const handleBuyRepairKit = () => {
+    const kitPrice = 280;
+    if (career.gourdes < kitPrice) {
+      showToast('Fonds insuffisants (280 HTG par kit).');
+      return;
+    }
+    const next = {
+      ...career,
+      gourdes: career.gourdes - kitPrice,
+      repairKits: (career.repairKits ?? 0) + 1,
+    };
+    setCareer(next);
+    sceneRef.current?.audio.playChime(true);
+    saveGameNow(next);
+    showToast(`+1 Kit de réparation acquis (Total : ${next.repairKits}).`);
   };
 
   const handleExportSave = () => {
@@ -564,6 +1197,7 @@ export default function App() {
       graphicsQuality: quality,
       playerPos: snap,
       career,
+      activeDistress,
     };
     const blob = new Blob([exportSaveAsJson(payload)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -584,6 +1218,7 @@ export default function App() {
     }
     setCareer(res.save.career);
     setQuality(res.save.graphicsQuality);
+    setActiveDistress(res.save.activeDistress ?? null);
     sceneRef.current?.setQuality(res.save.graphicsQuality);
     sceneRef.current?.setWeatherLevel(res.save.weatherLevel);
     sceneRef.current?.setTimeOfDay(res.save.timeOfDayHours);
@@ -591,6 +1226,9 @@ export default function App() {
       res.save.career.activeBoatId,
       res.save.career.boatCustomizations[res.save.career.activeBoatId]
     );
+    if (res.save.activeDistress) {
+      sceneRef.current?.triggerNpcDistress(res.save.activeDistress);
+    }
     persistSaveToStorage(res.save, window.localStorage);
     showToast('Sauvegarde restaurée avec succès !');
   };
@@ -599,6 +1237,10 @@ export default function App() {
     const fresh = createDefaultSave();
     setCareer(fresh.career);
     setQuality(fresh.graphicsQuality);
+    setActiveIncident(null);
+    setActiveDistress(null);
+    sceneRef.current?.setActiveIncident(null);
+    sceneRef.current?.setPlayerTowingNpc(null);
     sceneRef.current?.rebuildPlayerBoat(fresh.career.activeBoatId);
     sceneRef.current?.teleportToPort('port-de-paix');
     sceneRef.current?.refuelAndRepair(true, true);
@@ -609,6 +1251,17 @@ export default function App() {
 
   const activeBoat = getBoatById(career.activeBoatId);
   const customActiveName = career.boatCustomizations[activeBoat.id]?.customName || activeBoat.name;
+
+  const vhfQuotes =
+    activeDistress && sceneRef.current
+      ? evaluateAssistanceQuotes(
+          sceneRef.current.getFleetSnapshot(),
+          { x: activeDistress.x, z: activeDistress.z },
+          hud.weather,
+          'sauvetage',
+          career.captainTrust
+        )
+      : [];
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#061826]">
@@ -639,6 +1292,10 @@ export default function App() {
         <HudOverlay
           hud={hud}
           career={career}
+          difficultyTier={difficultyTier}
+          activeIncident={activeIncident}
+          activeDistress={activeDistress}
+          vhfLogs={vhfLogs}
           cameraMode={cameraMode}
           muted={muted}
           onToggleMute={() => {
@@ -646,16 +1303,61 @@ export default function App() {
             setMuted(m);
           }}
           onCycleCamera={handleCycleCamera}
+          onRecenterCamera={() => {
+            sceneRef.current?.recenterCamera();
+            setCameraMode('third-person');
+            showToast('Caméra recentrée.');
+          }}
           onOpenPort={handleOpenPort}
           onOpenPassport={() => setShowPassport(true)}
           onOpenPause={() => setScreenState('paused')}
+          onUseRepairKit={handleUseRepairKit}
+          onOpenAssistance={() => setShowAssistanceModal(true)}
+          onOpenVhfModal={() => setShowVhfModal(true)}
+          onOpenRescueOp={() => setShowRescueOpModal(true)}
           onFishAction={handleFishAction}
           onRescueAction={handleRescueAction}
           onHailCaptain={handleHailCaptain}
-          onTouchControl={(t, r, s) => sceneRef.current?.setTouchControls(t, r, s)}
+          onTouchControl={(t, r, s, b, sh) => sceneRef.current?.setTouchControls(t, r, s, b, sh)}
           onSetThrottle={(v) => sceneRef.current?.setThrottleDirect(v)}
           onSetSailTrim={(v) => sceneRef.current?.setSailTrimDirect(v)}
           toastMessage={toast}
+        />
+      )}
+
+      {screenState === 'playing' && showVhfModal && activeDistress && (
+        <VhfRadioModal
+          event={activeDistress}
+          playerGourdes={career.gourdes}
+          distanceNm={Number(
+            (Math.hypot(hud.playerX - activeDistress.x, hud.playerZ - activeDistress.z) * 0.025).toFixed(1)
+          )}
+          quotes={vhfQuotes}
+          onIntervenePersonally={handleVhfIntervenePersonally}
+          onDispatchCaptain={handleVhfDispatchCaptain}
+          onRefuse={handleVhfRefuse}
+          onMinimize={() => setShowVhfModal(false)}
+        />
+      )}
+
+      {screenState === 'playing' && showAssistanceModal && sceneRef.current && (
+        <AssistanceModal
+          fleet={sceneRef.current.getFleetSnapshot()}
+          playerPos={{ x: hud.playerX, z: hud.playerZ }}
+          weather={hud.weather}
+          playerGourdes={career.gourdes}
+          captainTrust={career.captainTrust || {}}
+          onClose={() => setShowAssistanceModal(false)}
+          onRequestService={handleRequestAssistance}
+        />
+      )}
+
+      {screenState === 'playing' && showRescueOpModal && activeDistress && (
+        <RescueOperationModal
+          event={activeDistress}
+          repairKits={career.repairKits ?? 0}
+          onSelectMethod={handleSelectRescueMethod}
+          onClose={() => setShowRescueOpModal(false)}
         />
       )}
 
@@ -678,6 +1380,7 @@ export default function App() {
           onCustomizeBoat={handleCustomizeBoat}
           onRepairHull={handleRepairHull}
           onRefuel={handleRefuel}
+          onBuyRepairKit={handleBuyRepairKit}
           onToggleInsurance={() => {
             if (career.gourdes < 900) {
               showToast('Fonds insuffisants pour l’assurance.');
@@ -735,38 +1438,19 @@ export default function App() {
         />
       )}
 
-      {screenState === 'gameover' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#0b1824] p-6 text-slate-100 shadow-2xl space-y-4">
-            <h2 className="font-display text-2xl font-bold text-rose-300">Avarie de Coque</h2>
-            <p className="text-sm text-slate-300">
-              Votre embarcation a subi trop de chocs sur les récifs. Les garde-côtes du Canal de la Tortue vous remorquent jusqu’à Port-de-Paix.
-            </p>
-            <div className="rounded-xl border border-slate-700 bg-[#06131e] p-3 text-xs font-mono-tabular space-y-1">
-              <div>Distance totale : {career.totalDistanceNm.toFixed(1)} MN</div>
-              <div>
-                Frais de remorquage :{' '}
-                {career.hasInsurance ? '0 HTG (Assuré)' : `${Math.min(career.gourdes, 450)} HTG`}
-              </div>
-            </div>
-            <button
-              type="button"
-              data-start="true"
-              onClick={() => {
-                const fee = career.hasInsurance ? 0 : Math.min(career.gourdes, 450);
-                const next = { ...career, gourdes: career.gourdes - fee };
-                setCareer(next);
-                sceneRef.current?.teleportToPort('port-de-paix');
-                sceneRef.current?.refuelAndRepair(true, true);
-                saveGameNow(next);
-                setScreenState('playing');
-              }}
-              className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm cursor-pointer"
-            >
-              Reprendre la mer à Port-de-Paix
-            </button>
-          </div>
-        </div>
+      {screenState === 'gameover' && shipwreckReport && (
+        <ShipwreckReportModal
+          report={shipwreckReport}
+          totalDistanceNm={career.totalDistanceNm}
+          reputation={career.reputation}
+          onRestartAtPort={() => {
+            setShipwreckReport(null);
+            sceneRef.current?.teleportToPort('port-de-paix');
+            sceneRef.current?.refuelAndRepair(true, true);
+            saveGameNow();
+            setScreenState('playing');
+          }}
+        />
       )}
 
       {showPassport && (

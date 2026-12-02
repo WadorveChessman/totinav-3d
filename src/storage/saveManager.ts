@@ -30,9 +30,18 @@ export function createDefaultSave(): SaveFileV6 {
       visitedPortIds: ['port-de-paix'],
       discoveredZoneIds: [],
       earnedMedalIds: [],
+      earnedDistinctionIds: [],
       activeMissions: [],
       completedMissionsCount: 0,
       rescuesCount: 0,
+      failedRescuesCount: 0,
+      cleanMissionsStreak: 0,
+      repairKits: 2,
+      captainTrust: {
+        'cap-wildin': 10,
+        'cap-willy': 10,
+        'cap-dieudius': 10,
+      },
       fishCaughtKg: 0,
       totalDistanceNm: 0,
       totalProfitGourdes: 0,
@@ -48,6 +57,27 @@ export function createDefaultSave(): SaveFileV6 {
         },
       ],
     },
+    activeDistress: null,
+  };
+}
+
+export function normalizeSaveV6(raw: SaveFileV6): SaveFileV6 {
+  const def = createDefaultSave();
+  return {
+    ...def,
+    ...raw,
+    career: {
+      ...def.career,
+      ...raw.career,
+      earnedDistinctionIds: Array.isArray(raw.career.earnedDistinctionIds) ? raw.career.earnedDistinctionIds : [],
+      failedRescuesCount: typeof raw.career.failedRescuesCount === 'number' ? raw.career.failedRescuesCount : 0,
+      cleanMissionsStreak: typeof raw.career.cleanMissionsStreak === 'number' ? raw.career.cleanMissionsStreak : 0,
+      repairKits: typeof raw.career.repairKits === 'number' ? raw.career.repairKits : 2,
+      captainTrust: raw.career.captainTrust && typeof raw.career.captainTrust === 'object'
+        ? { ...def.career.captainTrust, ...raw.career.captainTrust }
+        : { ...def.career.captainTrust },
+    },
+    activeDistress: raw.activeDistress ?? null,
   };
 }
 
@@ -137,7 +167,7 @@ export function loadSaveFromStorage(storage: Pick<Storage, 'getItem' | 'setItem'
     if (existing) {
       const parsed = JSON.parse(existing);
       if (validateSaveObject(parsed)) {
-        return { save: parsed };
+        return { save: normalizeSaveV6(parsed) };
       }
     }
 
@@ -196,7 +226,7 @@ export function importSaveFromJson(jsonText: string): {
   try {
     const parsed = JSON.parse(jsonText);
     if (validateSaveObject(parsed)) {
-      return { ok: true, save: parsed };
+      return { ok: true, save: normalizeSaveV6(parsed) };
     }
     if (parsed && typeof parsed === 'object') {
       const { migrated, warning } = migrateLegacySave(parsed as Record<string, unknown>);

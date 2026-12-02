@@ -1,8 +1,9 @@
 import React, { useRef } from 'react';
-import { Award, BookOpen, Download, RotateCcw, Upload, X } from 'lucide-react';
+import { Award, BookOpen, Download, RotateCcw, Shield, Upload, Users, X } from 'lucide-react';
 import { getBoatById } from '../data/boatsData';
-import { CAREER_MEDALS, CAREER_RANKS, getRankForRep } from '../data/economyData';
+import { CAPTAIN_DISTINCTIONS, CAREER_MEDALS, CAREER_RANKS, getRankForRep } from '../data/economyData';
 import { LOCALITIES } from '../data/worldData';
+import { getCaptainDifficultyTier, getDifficultyProfile } from '../difficulty/difficultySystem';
 import { PlayerCareerState } from '../types/game';
 
 interface PassportModalProps {
@@ -26,6 +27,9 @@ export const PassportModal: React.FC<PassportModalProps> = ({
   const rank = getRankForRep(career.reputation);
   const nextRank = CAREER_RANKS.find((r) => r.level === rank.level + 1);
   const activeBoat = getBoatById(career.activeBoatId);
+  const diffTier = getCaptainDifficultyTier(career);
+  const diffProfile = getDifficultyProfile(diffTier);
+  const earnedDistinctions = career.earnedDistinctionIds || [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-6">
@@ -38,6 +42,7 @@ export const PassportModal: React.FC<PassportModalProps> = ({
               <div className="text-xs text-slate-400">
                 Rang {rank.level}/7 : <span className="text-amber-300 font-semibold">{rank.title}</span>
                 {nextRank ? ` · Prochain rang à ${nextRank.minRep} Rép.` : ' · Rang maximal atteint'}
+                {' · '}Niveau : <span className="text-teal-300 font-semibold">{diffProfile.label}</span>
               </div>
             </div>
           </div>
@@ -65,6 +70,9 @@ export const PassportModal: React.FC<PassportModalProps> = ({
               />
               <div className="mt-2 text-xs text-slate-300">
                 Navire amiral : <strong className="text-sky-200">{activeBoat.name}</strong>
+              </div>
+              <div className="mt-1 text-[11px] text-teal-300">
+                Difficulté : <strong>{diffProfile.label}</strong> ({diffProfile.description})
               </div>
             </div>
 
@@ -97,8 +105,8 @@ export const PassportModal: React.FC<PassportModalProps> = ({
                 <div className="font-mono-tabular text-base font-bold text-white">{career.ownedBoatIds.length} / 13</div>
               </div>
               <div>
-                <div className="text-slate-400">Pêche totale</div>
-                <div className="font-mono-tabular text-base font-bold text-teal-300">{career.fishCaughtKg} kg</div>
+                <div className="text-slate-400">Kits Réparation</div>
+                <div className="font-mono-tabular text-base font-bold text-emerald-300">{career.repairKits ?? 2}</div>
               </div>
               <div>
                 <div className="text-slate-400">Bénéfice net</div>
@@ -106,6 +114,64 @@ export const PassportModal: React.FC<PassportModalProps> = ({
                   {(career.totalProfitGourdes - career.totalLossGourdes).toLocaleString('fr-FR')}
                 </div>
               </div>
+            </div>
+          </div>
+
+          {/* Veteran Captains Trust */}
+          <div>
+            <h3 className="text-sm font-semibold text-teal-300 mb-2 flex items-center gap-2">
+              <Users className="w-4 h-4" />
+              Confiance des Capitaines d’Assistance
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              {[
+                { id: 'cap-wildin', label: 'Capitaine Wildin' },
+                { id: 'cap-willy', label: 'Capitaine Willy' },
+                { id: 'cap-dieudius', label: 'Capitaine Dieudius' },
+              ].map((c) => {
+                const val = career.captainTrust?.[c.id] ?? 10;
+                return (
+                  <div key={c.id} className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-3">
+                    <div className="flex justify-between mb-1">
+                      <span className="font-semibold text-white">{c.label}</span>
+                      <span className="font-mono-tabular text-teal-300">{val}/100</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div className="h-full bg-teal-400" style={{ width: `${val}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 5 Captain Distinctions */}
+          <div>
+            <h3 className="text-sm font-semibold text-emerald-300 mb-2.5 flex items-center gap-2">
+              <Shield className="w-4 h-4" />
+              Distinctions de Capitaine ({earnedDistinctions.length} / 5)
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {CAPTAIN_DISTINCTIONS.map((d) => {
+                const unlocked = earnedDistinctions.includes(d.id);
+                return (
+                  <div
+                    key={d.id}
+                    className={`rounded-xl border p-3 text-xs ${
+                      unlocked
+                        ? 'border-emerald-400/55 bg-[#082622] text-slate-100'
+                        : 'border-slate-800 bg-[#061522] text-slate-500'
+                    }`}
+                  >
+                    <div className="font-semibold text-sm flex items-center justify-between gap-2">
+                      <span className={unlocked ? 'text-emerald-300' : 'text-slate-400'}>{d.name}</span>
+                      <span>{unlocked ? 'Acquise' : 'À obtenir'}</span>
+                    </div>
+                    <p className="mt-1">{d.description}</p>
+                    <div className="mt-1.5 text-[11px] opacity-80">{d.conditionText}</div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 

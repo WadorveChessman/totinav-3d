@@ -1,13 +1,21 @@
 import React from 'react';
 import { EXPLORATION_ZONES, FISHING_ZONES, LOCALITIES, REEF_HAZARDS } from '../data/worldData';
-import { CaptainRole, Mission } from '../types/game';
+import { CaptainRole, DistressEvent, Mission, NpcBoatState } from '../types/game';
 
 interface RadarMinimapProps {
   playerX: number;
   playerZ: number;
   headingDeg: number;
-  npcPositions: Array<{ id: string; x: number; z: number; role: CaptainRole; name: string }>;
+  npcPositions: Array<{
+    id: string;
+    x: number;
+    z: number;
+    role: CaptainRole;
+    name: string;
+    state?: NpcBoatState['state'];
+  }>;
   activeMissions: Mission[];
+  activeDistress?: DistressEvent | null;
   size?: number;
 }
 
@@ -17,6 +25,7 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
   headingDeg,
   npcPositions,
   activeMissions,
+  activeDistress,
   size = 156,
 }) => {
   // World bounds: X [-420..560], Z [-240..220]
@@ -111,16 +120,49 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
           );
         })}
 
+        {/* Active VHF Distress Beacon */}
+        {activeDistress && activeDistress.phase !== 'resolved' && activeDistress.phase !== 'failed' && (
+          <g data-testid="radar-distress-marker">
+            <circle
+              cx={mapX(activeDistress.x)}
+              cy={mapY(activeDistress.z) * 0.62}
+              r={6.5}
+              fill="rgba(244, 63, 94, 0.25)"
+              stroke="#fb7185"
+              strokeWidth="1.6"
+            />
+            <circle
+              cx={mapX(activeDistress.x)}
+              cy={mapY(activeDistress.z) * 0.62}
+              r={2.4}
+              fill="#f43f5e"
+            />
+          </g>
+        )}
+
         {/* Live NPC & SuperStar Boats */}
-        {npcPositions.map((n) => (
-          <circle
-            key={n.id}
-            cx={mapX(n.x)}
-            cy={mapY(n.z) * 0.62}
-            r={n.role === 'superstar' ? 2.6 : 1.9}
-            fill={n.role === 'superstar' ? '#fbbf24' : n.role === 'experienced' ? '#2dd4bf' : '#93c5fd'}
-          />
-        ))}
+        {npcPositions.map((n) => {
+          const isRescuer = n.state === 'rescue-intercept' || n.state === 'towing-to-port';
+          const isDistressed = n.state === 'distress';
+          const fillColor = isDistressed
+            ? '#f43f5e'
+            : isRescuer
+              ? '#34d399'
+              : n.role === 'superstar'
+                ? '#fbbf24'
+                : n.role === 'experienced'
+                  ? '#2dd4bf'
+                  : '#93c5fd';
+          return (
+            <circle
+              key={n.id}
+              cx={mapX(n.x)}
+              cy={mapY(n.z) * 0.62}
+              r={isDistressed || isRescuer ? 3.1 : n.role === 'superstar' ? 2.6 : 1.9}
+              fill={fillColor}
+            />
+          );
+        })}
 
         {/* Player Vessel Heading Triangle */}
         <g transform={`translate(${px}, ${py * 0.62}) rotate(${headingDeg})`}>
@@ -128,7 +170,7 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
         </g>
       </svg>
       <div className="mt-1 flex items-center justify-between px-1 text-[10px] text-slate-300">
-        <span>Canal de la Tortue</span>
+        <span>{activeDistress ? 'SOS Canal 16' : 'Canal de la Tortue'}</span>
         <span className="text-amber-300">{npcPositions.length} navires</span>
       </div>
     </div>
