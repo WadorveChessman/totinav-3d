@@ -21,6 +21,10 @@ export function createDefaultSave(): SaveFileV6 {
     },
     career: {
       captainName: 'Capitaine Tòti',
+      language: 'fr',
+      profileCreated: false,
+      tutorialCompleted: false,
+      beginnerAssist: true,
       gourdes: 4200,
       reputation: 40,
       ownedBoatIds: ['kanot-vwal-1', 'chaloupe-1'],
@@ -63,12 +67,25 @@ export function createDefaultSave(): SaveFileV6 {
 
 export function normalizeSaveV6(raw: SaveFileV6): SaveFileV6 {
   const def = createDefaultSave();
+  const hasExistingProgress =
+    (raw.career.totalDistanceNm ?? 0) > 0.4 ||
+    (raw.career.completedMissionsCount ?? 0) > 0 ||
+    (raw.career.captainName && raw.career.captainName !== 'Capitaine Tòti');
+
   return {
     ...def,
     ...raw,
     career: {
       ...def.career,
       ...raw.career,
+      language: raw.career.language === 'ht' ? 'ht' : 'fr',
+      profileCreated:
+        typeof raw.career.profileCreated === 'boolean' ? raw.career.profileCreated : Boolean(hasExistingProgress),
+      tutorialCompleted:
+        typeof raw.career.tutorialCompleted === 'boolean'
+          ? raw.career.tutorialCompleted
+          : (raw.career.totalDistanceNm ?? 0) > 0.5,
+      beginnerAssist: typeof raw.career.beginnerAssist === 'boolean' ? raw.career.beginnerAssist : true,
       earnedDistinctionIds: Array.isArray(raw.career.earnedDistinctionIds) ? raw.career.earnedDistinctionIds : [],
       failedRescuesCount: typeof raw.career.failedRescuesCount === 'number' ? raw.career.failedRescuesCount : 0,
       cleanMissionsStreak: typeof raw.career.cleanMissionsStreak === 'number' ? raw.career.cleanMissionsStreak : 0,
@@ -129,6 +146,7 @@ export function migrateLegacySave(raw: Record<string, unknown>): {
       career: {
         ...base.career,
         captainName: typeof raw.captainName === 'string' ? raw.captainName : base.career.captainName,
+        profileCreated: true,
         gourdes: Math.max(0, money),
         reputation: Math.max(0, rep),
         activeBoatId: boatId,

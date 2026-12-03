@@ -3,6 +3,7 @@ import { AlertTriangle, Clock, LifeBuoy, Radio, ShieldAlert, Users, X } from 'lu
 import { AssistanceQuote, DistressEvent } from '../types/game';
 
 interface VhfRadioModalProps {
+  captainName?: string;
   event: DistressEvent;
   playerGourdes: number;
   distanceNm: number;
@@ -14,6 +15,7 @@ interface VhfRadioModalProps {
 }
 
 export const VhfRadioModal: React.FC<VhfRadioModalProps> = ({
+  captainName,
   event,
   playerGourdes,
   distanceNm,
@@ -42,7 +44,7 @@ export const VhfRadioModal: React.FC<VhfRadioModalProps> = ({
             <Radio className="w-5 h-5 text-rose-400" />
             <div>
               <div className="text-[11px] font-mono-tabular tracking-widest uppercase text-rose-300 font-bold">
-                CANAL 16 VHF · FRÉQUENCE INTERNATIONALE DE DÉTRESSE
+                CANAL 16 VHF · DESTINATAIRE : CAP. {(captainName || 'JOUEUR').toUpperCase()}
               </div>
               <h2 className="font-display text-lg sm:text-xl font-bold text-white">
                 RADIO VHF — APPEL DE DÉTRESSE

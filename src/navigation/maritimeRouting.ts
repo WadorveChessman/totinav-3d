@@ -1,0 +1,452 @@
+import { LOCALITIES, REEF_HAZARDS, getLocalityById } from '../data/worldData';
+import { sampleIslandTerrainHeight } from '../physics/boatPhysics';
+import {
+  BoatSpec,
+  DistressEvent,
+  DockingEvaluation,
+  Locality,
+  MaritimeRoute,
+  MaritimeWaypoint,
+  Mission,
+  MissionGuidance,
+  PreDepartureCheck,
+  ReefHazard,
+  WeatherState,
+} from '../types/game';
+
+const UNITS_TO_NM = 0.025;
+
+/**
+ * Checks whether a straight maritime segment avoids land and reef hazards safely.
+ */
+export function segmentClearsLandAndReefs(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  reefs: ReefHazard[] = REEF_HAZARDS,
+  reefBuffer = 5
+): boolean {
+  const dist = Math.hypot(bx - ax, bz - az);
+  const steps = Math.max(4, Math.ceil(dist / 8));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const x = ax + (bx - ax) * t;
+    const z = az + (bz - az) * t;
+    if (sampleIslandTerrainHeight(x, z) > -0.35) {
+      return false;
+    }
+    for (let r = 0; r < reefs.length; r++) {
+      const reef = reefs[r];
+      if (Math.hypot(x - reef.x, z - reef.z) < reef.radius + reefBuffer) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function getPortChannelEntry(port: Locality): MaritimeWaypoint {
+  return {
+    x: port.x + Math.sin(port.harborAngle) * 20,
+    z: port.z - Math.cos(port.harborAngle) * 20,
+    label: `Passe ${port.name}`,
+  };
+}
+
+// Navigable open-water sea corridor nodes spanning Canal de la Tortue, North Atlantic & Grande Terre
+const OPEN_SEA_NODES: MaritimeWaypoint[] = [
+  // Central Canal de la Tortue highway (between Tortuga & Grande Terre)
+  { x: -340, z: 58, label: 'Approche Jean-Rabel' },
+  { x: -245, z: 10, label: 'Passe Ouest' },
+  { x: -165, z: 0, label: 'Canal Ouest' },
+  { x: -105, z: 8, label: 'Large Cayonne' },
+  { x: -36, z: 22, label: 'Rade Port-de-Paix' },
+  { x: -10, z: -16, label: 'Centre Canal' },
+  { x: 4, z: -38, label: 'Approche Basse-Terre' },
+  { x: 58, z: 18, label: 'Passe La Pointe' },
+  { x: 112, z: 12, label: 'Canal Est' },
+  { x: 162, z: -22, label: 'Large Aux Figuiers' },
+  { x: 215, z: 42, label: 'Large Anse-à-Foleur' },
+  { x: 315, z: 54, label: 'Route du Cap' },
+  { x: 448, z: 98, label: 'Approche Cap-Haïtien' },
+
+  // Northern Tortuga offshore corridor (for Mahé & round-island routes)
+  { x: -230, z: -105, label: 'Cap Pointe-Maçon' },
+  { x: -160, z: -185, label: 'Large Nord-Ouest' },
+  { x: -18, z: -190, label: 'Large de Mahé' },
+  { x: 120, z: -185, label: 'Large Nord-Est' },
+  { x: 225, z: -105, label: 'Cap Aux Figuiers' },
+];
+
+/**
+ * Computes a collision-free maritime route avoiding islands and reef hazards via Dijkstra over sea nodes.
+ */
+export function computeSafeMaritimeRoute(
+  origin: { x: number; z: number; label?: string },
+  destination: { x: number; z: number; label: string; portId?: string }
+): MaritimeRoute {
+  const destPort = destination.portId ? getLocalityById(destination.portId) : undefined;
+  const destEntry = destPort ? getPortChannelEntry(destPort) : null;
+
+  // Check if direct line from origin to target/entry already clears all islands and reefs cleanly
+  const firstGoal = destEntry ?? { x: destination.x, z: destination.z, label: destination.label };
+
+  const nodes: MaritimeWaypoint[] = [
+    { x: origin.x, z: origin.z, label: origin.label || 'Position' },
+    ...OPEN_SEA_NODES,
+    ...LOCALITIES.map((p) => getPortChannelEntry(p)),
+    { x: destination.x, z: destination.z, label: destination.label },
+  ];
+
+  const startIdx = 0;
+  const endIdx = nodes.length - 1;
+  const n = nodes.length;
+
+  // Build adjacency with safety checks
+  const dist = new Array<number>(n).fill(Infinity);
+  const prev = new Array<number>(n).fill(-1);
+  const visited = new Array<boolean>(n).fill(false);
+  dist[startIdx] = 0;
+
+  for (let step = 0; step < n; step++) {
+    let u = -1;
+    let best = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (!visited[i] && dist[i] < best) {
+        best = dist[i];
+        u = i;
+      }
+    }
+    if (u === -1 || u === endIdx) break;
+    visited[u] = true;
+
+    for (let v = 0; v < n; v++) {
+      if (visited[v] || u === v) continue;
+      // Only allow final entry directly into destination port from its own channel entrance or close nearby
+      if (destPort && v === endIdx) {
+        const dPort = Math.hypot(nodes[u].x - destPort.x, nodes[u].z - destPort.z);
+        if (dPort > 46) continue;
+      }
+      const segLen = Math.hypot(nodes[v].x - nodes[u].x, nodes[v].z - nodes[u].z);
+      if (segLen > 240 && !(u === startIdx && segLen <= 300)) continue;
+      if (!segmentClearsLandAndReefs(nodes[u].x, nodes[u].z, nodes[v].x, nodes[v].z)) continue;
+      const alt = dist[u] + segLen;
+      if (alt < dist[v]) {
+        dist[v] = alt;
+        prev[v] = u;
+      }
+    }
+  }
+
+  const rawWaypoints: MaritimeWaypoint[] = [];
+  if (prev[endIdx] !== -1) {
+    let cur = endIdx;
+    while (cur !== -1) {
+      rawWaypoints.unshift(nodes[cur]);
+      cur = prev[cur];
+    }
+  } else if (segmentClearsLandAndReefs(origin.x, origin.z, firstGoal.x, firstGoal.z)) {
+    rawWaypoints.push(nodes[0], firstGoal);
+    if (destEntry) rawWaypoints.push({ x: destination.x, z: destination.z, label: destination.label });
+  } else {
+    // Fallback detour via canal center
+    rawWaypoints.push(
+      nodes[0],
+      { x: -10, z: -16, label: 'Centre Canal' },
+      firstGoal,
+      { x: destination.x, z: destination.z, label: destination.label }
+    );
+  }
+
+  // Deduplicate ultra-close waypoints (< 8 units) except final destination
+  const waypoints: MaritimeWaypoint[] = [];
+  for (let i = 0; i < rawWaypoints.length; i++) {
+    const wp = rawWaypoints[i];
+    const last = waypoints[waypoints.length - 1];
+    const isLast = i === rawWaypoints.length - 1;
+    if (!last || isLast || Math.hypot(wp.x - last.x, wp.z - last.z) >= 10) {
+      waypoints.push(wp);
+    }
+  }
+
+  let totalUnits = 0;
+  for (let i = 1; i < waypoints.length; i++) {
+    totalUnits += Math.hypot(waypoints[i].x - waypoints[i - 1].x, waypoints[i].z - waypoints[i - 1].z);
+  }
+
+  // Identify reefs lying within 45 units of the planned route
+  const nearbyHazards = REEF_HAZARDS.filter((reef) =>
+    waypoints.some((wp, idx) => {
+      if (idx === 0) return Math.hypot(wp.x - reef.x, wp.z - reef.z) < 42;
+      const prevWp = waypoints[idx - 1];
+      const midX = (prevWp.x + wp.x) * 0.5;
+      const midZ = (prevWp.z + wp.z) * 0.5;
+      return (
+        Math.hypot(wp.x - reef.x, wp.z - reef.z) < 42 ||
+        Math.hypot(midX - reef.x, midZ - reef.z) < 42
+      );
+    })
+  );
+
+  return {
+    originLabel: origin.label || 'Position actuelle',
+    destinationLabel: destination.label,
+    targetPortId: destination.portId,
+    waypoints,
+    totalDistanceNm: Number((totalUnits * UNITS_TO_NM).toFixed(1)),
+    nearbyHazards,
+  };
+}
+
+function normalizeSignedDeg(deg: number): number {
+  let d = ((deg % 360) + 360) % 360;
+  if (d > 180) d -= 360;
+  return d;
+}
+
+/**
+ * Evaluates current docking zone, speed limit, alignment, and action prompts near any port.
+ */
+export function evaluateDockingApproach(
+  playerX: number,
+  playerZ: number,
+  speedKnots: number,
+  headingRad: number,
+  nearestPort: Locality | null
+): DockingEvaluation | null {
+  if (!nearestPort) return null;
+  const dist = Math.hypot(playerX - nearestPort.x, playerZ - nearestPort.z);
+  const harborRadius = nearestPort.dockRadius + 24;
+  if (dist > harborRadius) return null;
+
+  const inDockBerth = dist <= nearestPort.dockRadius + 6;
+  const recommendedMaxKnots = inDockBerth ? 5.5 : 8.5;
+  const tooFast = speedKnots > recommendedMaxKnots;
+
+  // Check orientation roughly toward port or parallel along quay
+  const toPortAngle = Math.atan2(nearestPort.x - playerX, -(nearestPort.z - playerZ));
+  const diff = Math.abs(normalizeSignedDeg(((toPortAngle - headingRad) * 180) / Math.PI));
+  const alignedOk = diff < 115 || speedKnots < 2.2;
+  const canDockNow = inDockBerth && speedKnots <= 6.8;
+
+  let instruction: string;
+  if (inDockBerth) {
+    instruction = tooFast
+      ? `Trop rapide (${Math.round(speedKnots)} nds) — Freinez sous ${recommendedMaxKnots} nds pour accoster.`
+      : 'Dans la zone d’accostage — Appuyez sur Accoster [E].';
+  } else {
+    instruction = tooFast
+      ? `Zone portuaire : ralentissez sous ${recommendedMaxKnots} nds !`
+      : `Zone portuaire de ${nearestPort.name} — Rejoignez le quai illuminé.`;
+  }
+
+  return {
+    port: nearestPort,
+    inHarborZone: true,
+    inDockBerth,
+    recommendedMaxKnots,
+    tooFast,
+    alignedOk,
+    canDockNow,
+    instruction,
+  };
+}
+
+/**
+ * Builds step-by-step live guidance for active distress rescues, active missions, or selected port route.
+ */
+export function computeMissionGuidance(params: {
+  playerX: number;
+  playerZ: number;
+  headingRad: number;
+  speedKnots: number;
+  fuel: number;
+  maxFuel: number;
+  cargoWeightKg: number;
+  maxCargoKg: number;
+  weather: WeatherState;
+  activeMissions: Mission[];
+  activeDistress: DistressEvent | null;
+  selectedTargetPortId?: string | null;
+  nearestPort: Locality | null;
+}): MissionGuidance {
+  const {
+    playerX,
+    playerZ,
+    headingRad,
+    speedKnots,
+    fuel,
+    maxFuel,
+    cargoWeightKg,
+    maxCargoKg,
+    weather,
+    activeMissions,
+    activeDistress,
+    selectedTargetPortId,
+    nearestPort,
+  } = params;
+
+  let activeLabel = 'Navigation libre';
+  let dest: { x: number; z: number; label: string; portId?: string };
+
+  if (activeDistress && activeDistress.phase === 'player-towing') {
+    const port = getLocalityById(activeDistress.nearestPortId) || LOCALITIES[0];
+    activeLabel = `Remorquage SOS → ${port.name}`;
+    dest = { x: port.x, z: port.z, label: port.name, portId: port.id };
+  } else if (
+    activeDistress &&
+    (activeDistress.phase === 'player-en-route' || activeDistress.phase === 'incoming')
+  ) {
+    activeLabel = `Urgence SOS · ${activeDistress.vesselName}`;
+    dest = { x: activeDistress.x, z: activeDistress.z, label: `SOS ${activeDistress.localityName}` };
+  } else if (selectedTargetPortId) {
+    const port = getLocalityById(selectedTargetPortId) || LOCALITIES[0];
+    activeLabel = `Cap vers ${port.name}`;
+    dest = { x: port.x, z: port.z, label: port.name, portId: port.id };
+  } else if (activeMissions.length > 0) {
+    const m = activeMissions[0];
+    activeLabel = m.title;
+    if (m.targetPortId) {
+      const p = getLocalityById(m.targetPortId) || LOCALITIES[0];
+      dest = { x: p.x, z: p.z, label: p.name, portId: p.id };
+    } else if (m.targetCoords) {
+      dest = { x: m.targetCoords.x, z: m.targetCoords.z, label: m.targetZoneName || m.title };
+    } else {
+      const fallback = nearestPort || LOCALITIES[0];
+      dest = { x: fallback.x, z: fallback.z, label: fallback.name, portId: fallback.id };
+    }
+  } else {
+    const bt = getLocalityById('basse-terre') || LOCALITIES[0];
+    const pdp = getLocalityById('port-de-paix') || LOCALITIES[0];
+    const defaultPort = nearestPort?.id === bt.id ? pdp : bt;
+    activeLabel = `Traversée vers ${defaultPort.name}`;
+    dest = { x: defaultPort.x, z: defaultPort.z, label: defaultPort.name, portId: defaultPort.id };
+  }
+
+  const route = computeSafeMaritimeRoute({ x: playerX, z: playerZ, label: 'Navire' }, dest);
+  const nextWaypoint = route.waypoints[1] || route.waypoints[0] || { x: dest.x, z: dest.z, label: dest.label };
+  const bearingRad = Math.atan2(nextWaypoint.x - playerX, -(nextWaypoint.z - playerZ));
+  const bearingDeg = (((Math.round((bearingRad * 180) / Math.PI) % 360) + 360) % 360);
+  const headingDeg = (((Math.round((headingRad * 180) / Math.PI) % 360) + 360) % 360);
+  const relativeAngleDeg = normalizeSignedDeg(bearingDeg - headingDeg);
+
+  // Check proximity to nearest reef
+  let closestReef: ReefHazard | null = null;
+  let minReefGap = Infinity;
+  for (const r of REEF_HAZARDS) {
+    const gap = Math.hypot(playerX - r.x, playerZ - r.z) - r.radius;
+    if (gap < minReefGap) {
+      minReefGap = gap;
+      closestReef = r;
+    }
+  }
+
+  const docking = evaluateDockingApproach(playerX, playerZ, speedKnots, headingRad, nearestPort);
+
+  // Determine risk warnings (critical danger first, then vigilance)
+  let dangerLevel: MissionGuidance['dangerLevel'] = 'calme';
+  let warningText: string | null = null;
+
+  if (minReefGap < 18 && closestReef) {
+    dangerLevel = 'danger';
+    warningText = `Danger : récif détecté à proximité (${closestReef.name}) !`;
+  } else if (weather.level === 'DANGEREUX') {
+    dangerLevel = 'danger';
+    warningText = 'Alerte : tempête et vagues importantes sur votre itinéraire.';
+  } else if (docking && docking.tooFast) {
+    dangerLevel = 'vigilance';
+    warningText = 'Attention : vitesse excessive dans la zone portuaire.';
+  } else if (cargoWeightKg > maxCargoKg * 0.92) {
+    dangerLevel = 'vigilance';
+    warningText = 'Attention : votre bateau est fortement chargé.';
+  } else if (maxFuel > 0 && fuel / maxFuel < 0.22) {
+    dangerLevel = 'vigilance';
+    warningText = 'Votre niveau de carburant risque d’être insuffisant pour cette traversée.';
+  } else if (weather.level === 'DÉFAVORABLE') {
+    dangerLevel = 'vigilance';
+    warningText = 'Alerte : vagues importantes sur votre itinéraire.';
+  }
+
+  // Determine clear next action prompt
+  let nextAction: string;
+  if (docking && docking.port.id === dest.portId) {
+    nextAction = docking.instruction;
+  } else if (route.totalDistanceNm < 0.35 && !dest.portId) {
+    nextAction = `Vous arrivez sur zone (${dest.label}) — ralentissez.`;
+  } else if (Math.abs(relativeAngleDeg) > 25) {
+    nextAction =
+      relativeAngleDeg > 0
+        ? `Virez à droite vers ${nextWaypoint.label || dest.label}`
+        : `Virez à gauche vers ${nextWaypoint.label || dest.label}`;
+  } else {
+    nextAction = `Maintenez le cap vers ${nextWaypoint.label || dest.label} (${route.totalDistanceNm} MN)`;
+  }
+
+  return {
+    activeLabel,
+    destinationName: dest.label,
+    nextAction,
+    remainingDistanceNm: route.totalDistanceNm,
+    bearingDeg,
+    relativeAngleDeg,
+    dangerLevel,
+    warningText,
+    route,
+    nextWaypoint,
+  };
+}
+
+/**
+ * Evaluates safety readiness before leaving port or starting a crossing.
+ */
+export function evaluatePreDepartureCheck(params: {
+  boat: BoatSpec;
+  hull: number;
+  fuel: number;
+  cargoWeightKg: number;
+  repairKits: number;
+  hasInsurance: boolean;
+  weather: WeatherState;
+  plannedDistanceNm?: number;
+}): PreDepartureCheck {
+  const { boat, hull, fuel, cargoWeightKg, repairKits, hasInsurance, weather, plannedDistanceNm = 4.6 } = params;
+  const hullPct = Math.round((hull / Math.max(1, boat.maxHull)) * 100);
+  const fuelPct = boat.maxFuel > 0 ? Math.round((fuel / boat.maxFuel) * 100) : 100;
+  const isOverloaded = cargoWeightKg > boat.cargoCapacityKg * 0.95;
+  const engineOk = hullPct >= 30 && (boat.maxFuel === 0 || fuelPct >= 15);
+
+  const warnings: string[] = [];
+  if (isOverloaded) warnings.push('Attention : votre bateau est proche de la surcharge maximale.');
+  if (hullPct < 55) warnings.push('Coque fragilisée : réparez au port avant d’affronter la houle.');
+  if (boat.maxFuel > 0 && fuelPct < Math.min(45, plannedDistanceNm * 6)) {
+    warnings.push('Votre niveau de carburant risque d’être insuffisant pour cette traversée.');
+  }
+  if (repairKits <= 0) warnings.push('Aucun kit de réparation à bord pour colmater une avarie.');
+  if (weather.level === 'DANGEREUX') {
+    warnings.push('Tempête annoncée : il est conseillé de reporter la traversée ou de rester prudent.');
+  } else if (weather.level === 'DÉFAVORABLE') {
+    warnings.push('Alerte : vagues importantes et vent soutenu sur le canal.');
+  }
+
+  const departureRisk: PreDepartureCheck['departureRisk'] =
+    weather.level === 'DANGEREUX' || hullPct < 35 || (boat.maxFuel > 0 && fuelPct < 18)
+      ? 'risqué'
+      : warnings.length > 0
+        ? 'prudence'
+        : 'sûr';
+
+  return {
+    engineOk,
+    fuelPct,
+    hullPct,
+    safetyEquipmentText: `${repairKits} kit(s) de réparation · ${hasInsurance ? 'Assuré' : 'Sans assurance'}`,
+    cargoWeightKg,
+    maxCargoKg: boat.cargoCapacityKg,
+    isOverloaded,
+    weatherLevel: weather.level,
+    nextWeatherLevel: weather.nextLevel,
+    warnings,
+    departureRisk,
+  };
+}

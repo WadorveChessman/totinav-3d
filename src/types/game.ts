@@ -1,3 +1,5 @@
+export type AppLanguage = 'fr' | 'ht';
+
 export type GameScreenState = 'title' | 'playing' | 'paused' | 'port' | 'gameover';
 
 export type GraphicsQuality = 'bas' | 'moyen' | 'eleve';
@@ -146,6 +148,10 @@ export interface Mission {
   deadlineSec?: number;
   elapsedSec: number;
   isUrgent?: boolean;
+  estimatedDurationMin?: number;
+  difficultyLabel?: string;
+  identifiedRisks?: string[];
+  navigationSteps?: string[];
   status: 'available' | 'active' | 'completed' | 'failed';
 }
 
@@ -355,8 +361,65 @@ export interface LogbookEntry {
   gourdesDelta?: number;
 }
 
+export interface MaritimeWaypoint {
+  x: number;
+  z: number;
+  label?: string;
+}
+
+export interface MaritimeRoute {
+  originLabel: string;
+  destinationLabel: string;
+  targetPortId?: string;
+  waypoints: MaritimeWaypoint[];
+  totalDistanceNm: number;
+  nearbyHazards: ReefHazard[];
+}
+
+export interface MissionGuidance {
+  activeLabel: string;
+  destinationName: string;
+  nextAction: string;
+  remainingDistanceNm: number;
+  bearingDeg: number;
+  relativeAngleDeg: number; // -180..180 (negative = steer left, positive = steer right)
+  dangerLevel: 'calme' | 'vigilance' | 'danger';
+  warningText: string | null;
+  route: MaritimeRoute;
+  nextWaypoint: MaritimeWaypoint;
+}
+
+export interface DockingEvaluation {
+  port: Locality;
+  inHarborZone: boolean;
+  inDockBerth: boolean;
+  recommendedMaxKnots: number;
+  tooFast: boolean;
+  alignedOk: boolean;
+  canDockNow: boolean;
+  instruction: string;
+}
+
+export interface PreDepartureCheck {
+  engineOk: boolean;
+  fuelPct: number;
+  hullPct: number;
+  safetyEquipmentText: string;
+  cargoWeightKg: number;
+  maxCargoKg: number;
+  isOverloaded: boolean;
+  weatherLevel: WeatherLevel;
+  nextWeatherLevel: WeatherLevel;
+  warnings: string[];
+  departureRisk: 'sûr' | 'prudence' | 'risqué';
+}
+
 export interface PlayerCareerState {
   captainName: string;
+  language?: AppLanguage;
+  profileCreated?: boolean;
+  tutorialCompleted?: boolean;
+  beginnerAssist?: boolean;
   gourdes: number;
   reputation: number;
   ownedBoatIds: string[];

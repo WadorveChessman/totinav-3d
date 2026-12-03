@@ -7,13 +7,18 @@ interface LighthouseBeam {
   cone: THREE.Mesh;
 }
 
+interface FloatingBuoy {
+  mesh: THREE.Group;
+  phase: number;
+}
+
 /**
- * Builds living 3D coastal towns & port infrastructure for all 12 Haitian localities:
- * - Stone/wood quays & jetties extending into navigable water
- * - Colorful coastal houses, warehouses, repair crane, fuel station
- * - Moored artisanal boats
- * - Lighthouses with rotating night beams
- * - Port workers / fishermen / merchants silhouettes & warm harbour lanterns at night
+ * Builds organized 3D coastal ports for all 12 Haitian localities:
+ * - Marked channel entrance buoys (port green / starboard red) + waiting mooring buoy
+ * - Visible docking target ring on the water ahead of the quay
+ * - Stone/wood jetties extending into navigable water
+ * - Cargo staging crates, repair crane, fuel tank, houses & lighthouses
+ * - Moored artisanal boats & animated port workers
  */
 export class PortEnvironment {
   public readonly group = new THREE.Group();
@@ -21,6 +26,11 @@ export class PortEnvironment {
   private readonly harborLampMeshes: THREE.Mesh[] = [];
   private readonly mooredBoats: THREE.Group[] = [];
   private readonly portPeople: THREE.Group[] = [];
+  private readonly channelBuoys: FloatingBuoy[] = [];
+  private readonly dockZones = new Map<string, THREE.Mesh>();
+  private highlightedPortId: string | null = null;
+  private highlightedSpeedOk = true;
+  private highlightedCanDock = false;
 
   constructor(quality: GraphicsQuality, enableShadows: boolean) {
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7c5132, roughness: 0.88 });
@@ -29,7 +39,12 @@ export class PortEnvironment {
     const roofBlueMat = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.65 });
     const metalMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.35, metalness: 0.7 });
     const fuelMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4, metalness: 0.3 });
+    const crateMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.8 });
+    const sackMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.9 });
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
+    const greenBuoyMat = new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.45 });
+    const redBuoyMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.45 });
+    const amberBuoyMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45 });
 
     const houseColors = [0xfef3c7, 0xbae6fd, 0xfecdd3, 0xd9f99d, 0xfed7aa];
 
@@ -37,14 +52,14 @@ export class PortEnvironment {
       const port = LOCALITIES[i];
       const portGroup = new THREE.Group();
       portGroup.position.set(port.x, 0, port.z);
-      // Orient port facing toward open sea
+      // Orient port facing toward open sea (-Z local = seaward along harborAngle)
       portGroup.rotation.y = -port.harborAngle;
       this.group.add(portGroup);
 
       const isMajor = port.id === 'port-de-paix' || port.id === 'cap-haitien' || port.id === 'basse-terre';
       const pierLen = isMajor ? 18 : 13;
 
-      // 1. Main Wooden/Stone Jetty Pier (positioned slightly toward landward edge +Z relative to local harbor center)
+      // 1. Main Wooden/Stone Jetty Pier
       const pier = new THREE.Mesh(
         new THREE.BoxGeometry(isMajor ? 6.5 : 4.6, 0.7, pierLen),
         isMajor ? stoneMat : woodMat
@@ -62,6 +77,43 @@ export class PortEnvironment {
           portGroup.add(piling);
         }
       }
+
+      // 1B. Maritime Entrance Channel Buoys (Port Green / Starboard Red) & Waiting Buoy
+      const channelSpread = isMajor ? 7.5 : 6.0;
+      for (const [side, zPos, mat] of [
+        [-channelSpread, -17, greenBuoyMat],
+        [channelSpread, -17, redBuoyMat],
+        [-channelSpread * 0.85, -8, greenBuoyMat],
+        [channelSpread * 0.85, -8, redBuoyMat],
+        [-channelSpread * 1.25, -2.5, amberBuoyMat],
+      ] as Array<[number, number, THREE.MeshStandardMaterial]>) {
+        const buoy = new THREE.Group();
+        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.55, 0.55, 8), mat);
+        base.position.y = 0.2;
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.05, 6), metalMat);
+        mast.position.y = 0.85;
+        const topLight = new THREE.Mesh(new THREE.SphereGeometry(0.16, 6, 6), lampMat);
+        topLight.position.y = 1.42;
+        buoy.add(base, mast, topLight);
+        buoy.position.set(side, 0, zPos);
+        portGroup.add(buoy);
+        this.channelBuoys.push({ mesh: buoy, phase: i * 1.3 + zPos * 0.2 });
+      }
+
+      // 1C. Visible Water Docking Ring right in front of the pier head
+      const ringGeo = new THREE.RingGeometry(2.6, 3.6, 28);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.35,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const dockRing = new THREE.Mesh(ringGeo, ringMat);
+      dockRing.position.set(0, 0.18, -1.6);
+      portGroup.add(dockRing);
+      this.dockZones.set(port.id, dockRing);
 
       // 2. Coastal Village Buildings & Market Warehouse behind the pier
       const buildingCount = quality === 'bas' ? (isMajor ? 4 : 2) : isMajor ? 7 : 4;
@@ -90,11 +142,19 @@ export class PortEnvironment {
         portGroup.add(roof);
       }
 
-      // 3. Fuel Station & Cargo Crates on Quay
+      // 3. Fuel Station & Cargo Crates Zone on Quay
       const fuelTank = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 2.2, 10), fuelMat);
       fuelTank.rotation.z = Math.PI / 2;
       fuelTank.position.set(-4.5, 2.0, 12.5);
       portGroup.add(fuelTank);
+
+      const crate1 = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.95, 1.15), crateMat);
+      crate1.position.set(3.2, 1.65, 12.8);
+      const crate2 = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.85, 0.9), crateMat);
+      crate2.position.set(4.3, 1.6, 13.1);
+      const sack = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.55, 0.8), sackMat);
+      sack.position.set(3.6, 2.35, 12.8);
+      portGroup.add(crate1, crate2, sack);
 
       // 4. Shipyard Repair Crane (when port has shipyard)
       if (port.hasShipyard) {
@@ -154,6 +214,12 @@ export class PortEnvironment {
     }
   }
 
+  public setHighlightedPort(portId: string | null, canDock: boolean, speedOk: boolean): void {
+    this.highlightedPortId = portId;
+    this.highlightedCanDock = canDock;
+    this.highlightedSpeedOk = speedOk;
+  }
+
   private buildLighthouse(portGroup: THREE.Group, _port: Locality, enableShadows: boolean): void {
     const towerMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.7 });
     const stripeMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.65 });
@@ -176,7 +242,6 @@ export class PortEnvironment {
 
     lhGroup.add(lower, mid, upper, lantern, cap);
 
-    // Sweeping light beam cone visible at dusk & night
     const beamPivot = new THREE.Group();
     beamPivot.position.y = 11.9;
     const beamGeo = new THREE.ConeGeometry(5.5, 42, 12, 1, true);
@@ -214,6 +279,28 @@ export class PortEnvironment {
       const p = m.userData.phase;
       m.position.y = Math.sin(timeSec * 1.7 + p) * 0.14 * waveHeight;
       m.rotation.z = Math.cos(timeSec * 1.4 + p) * 0.08;
+    }
+
+    for (const buoy of this.channelBuoys) {
+      buoy.mesh.position.y = Math.sin(timeSec * 1.9 + buoy.phase) * 0.12 * waveHeight;
+      buoy.mesh.rotation.z = Math.cos(timeSec * 1.5 + buoy.phase) * 0.1;
+    }
+
+    for (const [id, ring] of this.dockZones.entries()) {
+      const mat = ring.material as THREE.MeshBasicMaterial;
+      const isTarget = id === this.highlightedPortId;
+      if (isTarget) {
+        const pulse = 1 + Math.sin(timeSec * 4.2) * 0.12;
+        ring.scale.set(pulse, 1, pulse);
+        mat.color.setHex(
+          this.highlightedCanDock ? (this.highlightedSpeedOk ? 0x10b981 : 0xf59e0b) : 0x22d3ee
+        );
+        mat.opacity = 0.72;
+      } else {
+        ring.scale.set(1, 1, 1);
+        mat.color.setHex(0x38bdf8);
+        mat.opacity = 0.25;
+      }
     }
 
     for (const person of this.portPeople) {

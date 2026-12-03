@@ -8,13 +8,13 @@ const _targetLook = new THREE.Vector3();
  * Manages the 3 required gameplay camera modes + live title world camera tour:
  * 1. third-person: Smooth chase camera behind the player's vessel
  * 2. onboard: Close deck/bridge perspective looking over the bow
- * 3. free: Interactive orbit camera around the boat to inspect the world
+ * 3. free: Elevated aerial navigation camera ("Vue aérienne") with orbit & zoom
  */
 export class CameraController {
   public mode: CameraMode = 'third-person';
-  public freeAzimuth = 0.55;
-  public freeElevation = 0.38;
-  public freeDistance = 26;
+  public freeAzimuth = 0.45;
+  public freeElevation = 0.78;
+  public freeDistance = 40;
 
   private readonly currentPos = new THREE.Vector3(-18, 12, 62);
   private readonly currentLook = new THREE.Vector3(-18, 2, 20);
@@ -37,7 +37,7 @@ export class CameraController {
   }
 
   private onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.target !== this.domElement) return;
     this.isDragging = true;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
@@ -52,9 +52,8 @@ export class CameraController {
 
     if (this.mode === 'free') {
       this.freeAzimuth -= dx * 0.007;
-      this.freeElevation = Math.max(0.12, Math.min(1.25, this.freeElevation + dy * 0.006));
+      this.freeElevation = Math.max(0.22, Math.min(1.32, this.freeElevation + dy * 0.006));
     } else if (this.mode === 'third-person') {
-      // Allow subtle look-around peek in 3rd-person too
       this.freeAzimuth -= dx * 0.004;
     }
   };
@@ -64,18 +63,20 @@ export class CameraController {
   };
 
   private onWheel = (e: WheelEvent): void => {
-    this.freeDistance = Math.max(10, Math.min(85, this.freeDistance + e.deltaY * 0.03));
+    this.freeDistance = Math.max(14, Math.min(95, this.freeDistance + e.deltaY * 0.03));
   };
 
   public setMode(mode: CameraMode): void {
     this.mode = mode;
     if (mode === 'third-person') {
       this.freeAzimuth = 0;
+    } else if (mode === 'free') {
+      this.freeElevation = 0.78;
+      this.freeDistance = 40;
     }
   }
 
   public updateTitleFlyover(camera: THREE.PerspectiveCamera, timeSec: number, dt: number): void {
-    // Scenic flyover across the Canal de la Tortue framing Basse-Terre, Port-de-Paix, and live sailing traffic
     const angle = timeSec * 0.085;
     _targetPos.set(Math.sin(angle) * 65 - 10, 20 + Math.sin(timeSec * 0.25) * 4, Math.cos(angle) * 55 + 15);
     _targetLook.set(0, 2, -25);
@@ -95,8 +96,8 @@ export class CameraController {
     const fwdX = Math.sin(boatPos.heading);
     const fwdZ = -Math.cos(boatPos.heading);
     this.freeAzimuth = 0;
-    this.freeElevation = 0.38;
-    this.freeDistance = 26;
+    this.freeElevation = 0.78;
+    this.freeDistance = 40;
     this.currentPos.set(boatPos.x - fwdX * 19, boatPos.y + 8.5, boatPos.z - fwdZ * 19);
     this.currentLook.set(boatPos.x + fwdX * 14, boatPos.y + 2, boatPos.z + fwdZ * 14);
     camera.position.copy(this.currentPos);
@@ -122,7 +123,6 @@ export class CameraController {
     const scale = Math.max(0.9, boatPos.lengthMeters / 7);
 
     if (this.mode === 'onboard') {
-      // Close bridge / deck view looking forward over the bow
       _targetPos.set(
         boatPos.x - fwdX * 1.1 * scale,
         boatPos.y + 2.35 * scale,
@@ -143,17 +143,16 @@ export class CameraController {
       const vert = Math.sin(this.freeElevation) * this.freeDistance;
       _targetPos.set(
         boatPos.x + Math.sin(this.freeAzimuth) * horiz,
-        Math.max(1.8, boatPos.y + vert),
+        Math.max(8, boatPos.y + vert),
         boatPos.z + Math.cos(this.freeAzimuth) * horiz
       );
-      _targetLook.set(boatPos.x, boatPos.y + 1.5, boatPos.z);
+      _targetLook.set(boatPos.x + fwdX * 8, boatPos.y + 1.2, boatPos.z + fwdZ * 8);
       const alpha = 1 - Math.exp(-8 * clampedDt);
       this.currentPos.lerp(_targetPos, alpha);
       this.currentLook.lerp(_targetLook, alpha);
-      camera.fov = THREE.MathUtils.damp(camera.fov, 60, 6, clampedDt);
+      camera.fov = THREE.MathUtils.damp(camera.fov, 62, 6, clampedDt);
       camera.updateProjectionMatrix();
     } else {
-      // Third-person chase camera with gentle speed FOV widening and drag peek recovery
       if (!this.isDragging) {
         this.freeAzimuth = THREE.MathUtils.damp(this.freeAzimuth, 0, 2.2, clampedDt);
       }

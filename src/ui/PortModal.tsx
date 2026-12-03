@@ -13,7 +13,7 @@ import {
 import { BOATS_CATALOG, getBoatById } from '../data/boatsData';
 import { CAPTAINS_ROSTER } from '../captains/captainsData';
 import { TRADE_PRODUCTS, getProductById } from '../data/economyData';
-import { LOCALITIES } from '../data/worldData';
+import { LOCALITIES, getLocalityById } from '../data/worldData';
 import { PortMarketStock, getPortProductPrice, getTotalCargoWeightKg } from '../economy/marketSystem';
 import { generatePortMissions } from '../missions/missionManager';
 import { BoatCustomization, Locality, Mission, PlayerCareerState } from '../types/game';
@@ -71,6 +71,22 @@ export const PortModal: React.FC<PortModalProps> = ({
   const deliverableMissions = career.activeMissions.filter(
     (m) => m.category === 'transport' && m.targetPortId === port.id
   );
+
+  const getMissionMeta = (m: Mission) => {
+    const originPort = getLocalityById(m.originPortId);
+    const destPort = m.targetPortId ? getLocalityById(m.targetPortId) : undefined;
+    const tx = destPort?.x ?? m.targetCoords?.x ?? originPort?.x ?? port.x;
+    const tz = destPort?.z ?? m.targetCoords?.z ?? originPort?.z ?? port.z;
+    const ox = originPort?.x ?? port.x;
+    const oz = originPort?.z ?? port.z;
+    const distNm = Number(Math.max(0.8, Math.hypot(tx - ox, tz - oz) * 0.025).toFixed(1));
+    return {
+      originName: originPort?.name || port.name,
+      targetName: destPort?.name || m.targetZoneName || port.name,
+      distNm,
+      estMin: m.estimatedDurationMin || Math.max(2, Math.round(distNm * 1.4)),
+    };
+  };
 
   const activeCustom = career.boatCustomizations[activeBoat.id] || {};
   const [customName, setCustomName] = useState(activeCustom.customName || activeBoat.name);
@@ -334,16 +350,29 @@ export const PortModal: React.FC<PortModalProps> = ({
                 <div>
                   <h3 className="text-sm font-semibold text-amber-300 mb-2">Missions en cours</h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {career.activeMissions.map((m) => (
-                      <div key={m.id} className="rounded-xl border border-amber-400/35 bg-[#121c2b] p-3.5">
-                        <div className="text-xs text-amber-300 uppercase">{m.category}</div>
-                        <div className="font-semibold text-white mt-0.5">{m.title}</div>
-                        <p className="text-xs text-slate-300 mt-1">{m.description}</p>
-                        <div className="mt-2 text-xs font-mono-tabular text-emerald-300">
-                          Récompense : +{m.rewardGourdes} HTG · +{m.rewardRep} Rép.
+                    {career.activeMissions.map((m) => {
+                      const meta = getMissionMeta(m);
+                      return (
+                        <div key={m.id} className="rounded-xl border border-amber-400/35 bg-[#121c2b] p-3.5 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-amber-300 uppercase font-semibold">{m.category}</span>
+                            <span className="text-[11px] text-slate-400">
+                              {meta.distNm} MN · ~{meta.estMin} min
+                            </span>
+                          </div>
+                          <div className="font-semibold text-white">{m.title}</div>
+                          <p className="text-xs text-slate-300">{m.description}</p>
+                          {m.identifiedRisks && m.identifiedRisks.length > 0 && (
+                            <div className="text-[11px] text-rose-200">
+                              Risques : {m.identifiedRisks.join(' · ')}
+                            </div>
+                          )}
+                          <div className="text-xs font-mono-tabular text-emerald-300">
+                            Récompense : +{m.rewardGourdes} HTG · +{m.rewardRep} Rép.
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -355,15 +384,28 @@ export const PortModal: React.FC<PortModalProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {availableMissions.map((m) => {
                     const alreadyActive = career.activeMissions.some((am) => am.id === m.id);
+                    const meta = getMissionMeta(m);
                     return (
                       <div key={m.id} className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4 flex flex-col justify-between">
                         <div>
                           <div className="flex items-center justify-between text-xs text-slate-400">
-                            <span className="uppercase text-sky-300 font-semibold">{m.category}</span>
-                            {m.isUrgent && <span className="text-rose-300 font-semibold">Urgent</span>}
+                            <span className="uppercase text-sky-300 font-semibold">
+                              {m.category} · {m.difficultyLabel || 'Standard'}
+                            </span>
+                            <span className="font-mono-tabular">
+                              {meta.distNm} MN · ~{meta.estMin} min
+                            </span>
                           </div>
                           <h4 className="font-semibold text-white mt-1">{m.title}</h4>
                           <p className="text-xs text-slate-300 mt-1 leading-relaxed">{m.description}</p>
+                          <div className="mt-2 text-[11px] text-sky-200">
+                            Trajet : {meta.originName} → {meta.targetName}
+                          </div>
+                          {m.identifiedRisks && m.identifiedRisks.length > 0 && (
+                            <div className="mt-1 text-[11px] text-amber-200">
+                              Risques : {m.identifiedRisks.join(' · ')}
+                            </div>
+                          )}
                         </div>
 
                         <div className="mt-3 pt-3 border-t border-slate-700/60 flex items-center justify-between">

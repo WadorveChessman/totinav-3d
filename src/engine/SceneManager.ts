@@ -11,15 +11,19 @@ import { OceanSystem } from '../ocean/OceanSystem';
 import { PortEnvironment } from '../ports/PortEnvironment';
 import { LightingSystem } from './LightingSystem';
 import { CameraController } from './CameraController';
+import { computeMissionGuidance, evaluateDockingApproach } from '../navigation/maritimeRouting';
 import {
   ActiveIncident,
   BoatCustomization,
   CameraMode,
   CaptainRole,
   DistressEvent,
+  DockingEvaluation,
   GameScreenState,
   GraphicsQuality,
   Locality,
+  Mission,
+  MissionGuidance,
   NpcBoatState,
   PlayerBoatState,
   WeatherLevel,
@@ -76,6 +80,9 @@ export interface HudTelemetrySnapshot {
     state: NpcBoatState['state'];
   }>;
   projectedLabels: ProjectedLabel[];
+  guidance: MissionGuidance;
+  docking: DockingEvaluation | null;
+  selectedTargetPortId: string | null;
 }
 
 export interface SceneCallbacks {
@@ -139,6 +146,15 @@ export class SceneManager {
   private activeIncident: ActiveIncident | null = null;
   private playerTowingNpcId: string | null = null;
   private collisionCooldownSec = 0;
+
+  // Guidance & 3D Route Beacons
+  private activeMissions: Mission[] = [];
+  private activeDistressEvent: DistressEvent | null = null;
+  private selectedTargetPortId: string | null = null;
+  private beginnerAssist = false;
+  private lastAssistTargetAngle: number | null = null;
+  private routeBuoyPool: THREE.Mesh[] = [];
+  private destBeaconMesh!: THREE.Mesh;
 
   // Input state
   private keys = new Set<string>();
@@ -210,6 +226,27 @@ export class SceneManager {
 
     this.ports = new PortEnvironment(initial.quality, enableShadows);
     this.scene.add(this.ports.group);
+
+    // Pooled 3D route guidance buoys & destination column halo (0 per-frame allocations)
+    const buoyGeo = new THREE.SphereGeometry(0.95, 10, 8);
+    const buoyMat = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85 });
+    for (let i = 0; i < 8; i++) {
+      const m = new THREE.Mesh(buoyGeo, buoyMat);
+      m.visible = false;
+      this.scene.add(m);
+      this.routeBuoyPool.push(m);
+    }
+    const beaconGeo = new THREE.CylinderGeometry(1.1, 1.8, 16, 12, 1, true);
+    const beaconMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.destBeaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
+    this.destBeaconMesh.visible = false;
+    this.scene.add(this.destBeaconMesh);
 
     const spec = getBoatById(initial.boatId);
     this.playerBoatState = {
@@ -326,6 +363,29 @@ export class SceneManager {
 
   public setWeatherLevel(level: WeatherLevel): void {
     this.weatherState = setWeatherLevelImmediate(this.weatherState, level);
+  }
+
+  public getWeatherState(): WeatherState {
+    return { ...this.weatherState };
+  }
+
+  public advanceTimeAndWeather(hoursDelta: number): WeatherState {
+    this.timeOfDayHours = (((this.timeOfDayHours + hoursDelta) % 24) + 24) % 24;
+    // Rotate forecast if storm was active or simulate 2 hours passing safely
+    this.weatherState = stepWeather({ ...this.weatherState, forecastTimer: 0.01 }, 0.1, this.elapsedSec + hoursDelta * 60);
+    return { ...this.weatherState };
+  }
+
+  public setGuidanceContext(
+    missions: Mission[],
+    distress: DistressEvent | null,
+    targetPortId: string | null,
+    beginnerAssist: boolean
+  ): void {
+    this.activeMissions = missions;
+    this.activeDistressEvent = distress;
+    this.selectedTargetPortId = targetPortId;
+    this.beginnerAssist = beginnerAssist;
   }
 
   public setTimeOfDay(hours: number): void {
@@ -566,6 +626,8 @@ export class SceneManager {
       engineDisabled: this.activeIncident?.engineDisabled,
       steeringDamaged: this.activeIncident?.steeringDamaged,
       floodFactor: this.activeIncident ? this.activeIncident.floodLevel / 100 : 0,
+      beginnerAssist: this.beginnerAssist,
+      assistTargetAngle: this.lastAssistTargetAngle,
     };
   }
 
@@ -628,6 +690,14 @@ export class SceneManager {
     );
     this.islands.update(this.elapsedSec, this.weatherState.waveHeight);
     this.ports.update(this.elapsedSec, this.weatherState.waveHeight, dayParams.harborLightsIntensity);
+
+    // Subtle floating bob for active 3D route buoys
+    for (let i = 0; i < this.routeBuoyPool.length; i++) {
+      const m = this.routeBuoyPool[i];
+      if (m.visible) {
+        m.position.y = 1.15 + Math.sin(this.elapsedSec * 2.5 + i) * 0.35;
+      }
+    }
 
     // Step player & NPCs when not paused
     const spec = getBoatById(this.playerBoatState.boatId);
@@ -889,6 +959,58 @@ export class SceneManager {
 
     const headingDeg = (((Math.round((this.playerBoatState.heading * 180) / Math.PI) % 360) + 360) % 360);
 
+    const docking = evaluateDockingApproach(
+      px,
+      pz,
+      this.playerBoatState.speedKnots,
+      this.playerBoatState.heading,
+      nearestPort
+    );
+
+    const guidance = computeMissionGuidance({
+      playerX: px,
+      playerZ: pz,
+      headingRad: this.playerBoatState.heading,
+      speedKnots: this.playerBoatState.speedKnots,
+      fuel: this.playerBoatState.fuel,
+      maxFuel: spec.maxFuel,
+      cargoWeightKg: this.currentCargoWeightKg,
+      maxCargoKg: spec.cargoCapacityKg,
+      weather: this.weatherState,
+      activeMissions: this.activeMissions,
+      activeDistress: this.activeDistressEvent,
+      selectedTargetPortId: this.selectedTargetPortId,
+      nearestPort,
+    });
+
+    this.lastAssistTargetAngle = (guidance.bearingDeg * Math.PI) / 180;
+
+    // Update 3D guidance buoys along safe sea route
+    const showMarkers = this.screenState === 'playing';
+    const intermediateWps = guidance.route.waypoints.slice(1, -1);
+    for (let i = 0; i < this.routeBuoyPool.length; i++) {
+      const buoy = this.routeBuoyPool[i];
+      if (showMarkers && i < intermediateWps.length) {
+        buoy.visible = true;
+        buoy.position.set(intermediateWps[i].x, 1.15, intermediateWps[i].z);
+      } else {
+        buoy.visible = false;
+      }
+    }
+    const finalWp = guidance.route.waypoints[guidance.route.waypoints.length - 1];
+    if (showMarkers && finalWp) {
+      this.destBeaconMesh.visible = true;
+      this.destBeaconMesh.position.set(finalWp.x, 8, finalWp.z);
+    } else {
+      this.destBeaconMesh.visible = false;
+    }
+
+    this.ports.setHighlightedPort(
+      guidance.route.targetPortId || canDockPort?.id || null,
+      Boolean(docking?.canDockNow),
+      !docking?.tooFast
+    );
+
     this.callbacks.onHudUpdate({
       speedKnots: this.playerBoatState.speedKnots,
       headingDeg,
@@ -926,6 +1048,9 @@ export class SceneManager {
         state: n.state,
       })),
       projectedLabels: projectedLabels.slice(0, 8),
+      guidance,
+      docking,
+      selectedTargetPortId: this.selectedTargetPortId,
     });
   }
 
@@ -938,6 +1063,15 @@ export class SceneManager {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.clearInputs);
     document.removeEventListener('visibilitychange', this.clearInputs);
+
+    for (const buoy of this.routeBuoyPool) {
+      buoy.geometry.dispose();
+      (buoy.material as THREE.Material).dispose();
+    }
+    if (this.destBeaconMesh) {
+      this.destBeaconMesh.geometry.dispose();
+      (this.destBeaconMesh.material as THREE.Material).dispose();
+    }
 
     this.cameraController.dispose();
     this.audio.dispose();

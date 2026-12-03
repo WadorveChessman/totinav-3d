@@ -1,6 +1,6 @@
 import React from 'react';
 import { EXPLORATION_ZONES, FISHING_ZONES, LOCALITIES, REEF_HAZARDS } from '../data/worldData';
-import { CaptainRole, DistressEvent, Mission, NpcBoatState } from '../types/game';
+import { CaptainRole, DistressEvent, MaritimeWaypoint, Mission, NpcBoatState } from '../types/game';
 
 interface RadarMinimapProps {
   playerX: number;
@@ -16,6 +16,7 @@ interface RadarMinimapProps {
   }>;
   activeMissions: Mission[];
   activeDistress?: DistressEvent | null;
+  routeWaypoints?: MaritimeWaypoint[];
   size?: number;
 }
 
@@ -26,22 +27,32 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
   npcPositions,
   activeMissions,
   activeDistress,
+  routeWaypoints,
   size = 156,
 }) => {
-  // World bounds: X [-420..560], Z [-240..220]
   const mapX = (wx: number) => ((wx + 420) / 980) * size;
   const mapY = (wz: number) => ((wz + 240) / 460) * size;
 
   const px = mapX(playerX);
   const py = mapY(playerZ);
 
+  const routePointsAttr =
+    routeWaypoints && routeWaypoints.length >= 2
+      ? routeWaypoints.map((w) => `${mapX(w.x).toFixed(1)},${(mapY(w.z) * 0.62).toFixed(1)}`).join(' ')
+      : null;
+
   return (
     <div
       className="rounded-xl border border-sky-400/30 bg-[#051828]/90 p-1.5 shadow-lg pointer-events-auto"
       aria-label="Carte radar maritime de TÒTINAV"
     >
-      <svg width={size} height={Math.round(size * 0.62)} viewBox={`0 0 ${size} ${size * 0.62}`} className="block rounded-lg bg-[#07263f]">
-        {/* Approximate Île de la Tortue silhouette */}
+      <svg
+        width={size}
+        height={Math.round(size * 0.62)}
+        viewBox={`0 0 ${size} ${size * 0.62}`}
+        className="block rounded-lg bg-[#07263f]"
+      >
+        {/* Île de la Tortue silhouette */}
         <ellipse
           cx={mapX(0)}
           cy={mapY(-112) * 0.62}
@@ -50,12 +61,24 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
           fill="#1f5c43"
           opacity="0.85"
         />
-        {/* Approximate Grande Terre southern coastline */}
+        {/* Grande Terre southern coastline */}
         <path
           d={`M 0 ${size * 0.62} L 0 ${mapY(105) * 0.62} Q ${size * 0.4} ${mapY(75) * 0.62} ${size} ${mapY(155) * 0.62} L ${size} ${size * 0.62} Z`}
           fill="#24523b"
           opacity="0.85"
         />
+
+        {/* Safe Guided Maritime Route Polyline */}
+        {routePointsAttr && (
+          <polyline
+            points={routePointsAttr}
+            fill="none"
+            stroke="#34d399"
+            strokeWidth="1.6"
+            strokeDasharray="3 2"
+            opacity="0.95"
+          />
+        )}
 
         {/* Reef hazards */}
         {REEF_HAZARDS.map((r) => (
@@ -65,7 +88,7 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
             cy={mapY(r.z) * 0.62}
             r={2}
             fill={r.isSandbar ? '#fbbf24' : '#f87171'}
-            opacity="0.7"
+            opacity="0.75"
           />
         ))}
 
@@ -96,10 +119,25 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
 
         {/* 12 Ports */}
         {LOCALITIES.map((port) => (
-          <g key={port.id}>
-            <circle cx={mapX(port.x)} cy={mapY(port.z) * 0.62} r={2.3} fill="#e2e8f0" />
-          </g>
+          <circle key={port.id} cx={mapX(port.x)} cy={mapY(port.z) * 0.62} r={2.3} fill="#e2e8f0" />
         ))}
+
+        {/* Route Waypoints & Destination Marker */}
+        {routeWaypoints &&
+          routeWaypoints.slice(1).map((w, idx, arr) => {
+            const isDest = idx === arr.length - 1;
+            return (
+              <circle
+                key={`${w.x}-${w.z}-${idx}`}
+                cx={mapX(w.x)}
+                cy={mapY(w.z) * 0.62}
+                r={isDest ? 4.2 : 2.1}
+                fill={isDest ? 'none' : '#34d399'}
+                stroke={isDest ? '#22d3ee' : 'none'}
+                strokeWidth="1.5"
+              />
+            );
+          })}
 
         {/* Active Mission Targets */}
         {activeMissions.map((m) => {
@@ -112,7 +150,7 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
               key={m.id}
               cx={mapX(tx)}
               cy={mapY(tz) * 0.62}
-              r={4.2}
+              r={4.5}
               fill="none"
               stroke="#f59e0b"
               strokeWidth="1.5"
@@ -131,12 +169,7 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
               stroke="#fb7185"
               strokeWidth="1.6"
             />
-            <circle
-              cx={mapX(activeDistress.x)}
-              cy={mapY(activeDistress.z) * 0.62}
-              r={2.4}
-              fill="#f43f5e"
-            />
+            <circle cx={mapX(activeDistress.x)} cy={mapY(activeDistress.z) * 0.62} r={2.4} fill="#f43f5e" />
           </g>
         )}
 
@@ -170,7 +203,7 @@ export const RadarMinimap: React.FC<RadarMinimapProps> = ({
         </g>
       </svg>
       <div className="mt-1 flex items-center justify-between px-1 text-[10px] text-slate-300">
-        <span>{activeDistress ? 'SOS Canal 16' : 'Canal de la Tortue'}</span>
+        <span>{activeDistress ? 'SOS Canal 16' : 'Route guidée'}</span>
         <span className="text-amber-300">{npcPositions.length} navires</span>
       </div>
     </div>

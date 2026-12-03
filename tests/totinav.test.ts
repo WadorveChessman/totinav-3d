@@ -12,8 +12,17 @@ import { CAPTAINS_ROSTER } from '../src/captains/captainsData';
 import {
   computeSailPropulsionFactor,
   sampleIslandTerrainHeight,
+  sampleOceanHeight,
   stepBoatPhysics,
 } from '../src/physics/boatPhysics';
+import {
+  computeMissionGuidance,
+  computeSafeMaritimeRoute,
+  evaluateDockingApproach,
+  evaluatePreDepartureCheck,
+  segmentClearsLandAndReefs,
+} from '../src/navigation/maritimeRouting';
+import { getUiDict } from '../src/i18n/translations';
 import { createInitialNpcFleet, stepNpcNavigation } from '../src/ai/npcNavigation';
 import { createInitialWeather, pickNextWeatherLevel, computeDayNightParams } from '../src/weather/weatherSystem';
 import {
@@ -22,7 +31,7 @@ import {
   getPortProductPrice,
   sellCargoProduct,
 } from '../src/economy/marketSystem';
-import { evaluateEarnedMedals, generatePortMissions } from '../src/missions/missionManager';
+import { createStarterCrossingMission, evaluateEarnedMedals, generatePortMissions } from '../src/missions/missionManager';
 import {
   createDefaultSave,
   exportSaveAsJson,
@@ -343,6 +352,129 @@ test('Save export/import (including activeDistress) and non-destructive legacy m
   assert.equal(loaded.save.career.captainName, 'Jean-Baptiste');
   assert.equal(loaded.save.career.gourdes, 7777);
   assert.equal(loaded.save.career.activeBoatId, 'voilier-2');
+  assert.equal(loaded.save.career.profileCreated, true);
   assert.equal(store.get('totinav_save'), legacyRaw, 'Original legacy save must never be erased');
   assert.equal(store.get(LEGACY_BACKUP_KEY), legacyRaw, 'Backup of legacy save must be saved');
 });
+
+test('Bilingual FR/HT dictionaries, safe Dijkstra sea routing, docking speed rules, pre-departure check, and wave scaling', () => {
+  const fr = getUiDict('fr');
+  const ht = getUiDict('ht');
+  assert.ok(fr.welcomeTitle.includes('TÒTINAV'));
+  assert.ok(ht.createProfileBtn.length > 5);
+
+  const starter = createStarterCrossingMission();
+  assert.equal(starter.targetPortId, 'basse-terre');
+  assert.ok((starter.navigationSteps?.length || 0) >= 3);
+
+  // Verify safe sea routing from Port-de-Paix to Mahé (must go around Île de la Tortue, NEVER cross land or reefs!)
+  const pdp = LOCALITIES.find((l) => l.id === 'port-de-paix')!;
+  const mahe = LOCALITIES.find((l) => l.id === 'mahe')!;
+  const route = computeSafeMaritimeRoute(
+    { x: pdp.x, z: pdp.z, label: pdp.name },
+    { x: mahe.x, z: mahe.z, label: mahe.name, portId: mahe.id }
+  );
+  assert.ok(route.waypoints.length >= 3, 'Route around Tortuga to Mahé should use sea waypoints');
+  for (let i = 1; i < route.waypoints.length; i++) {
+    const a = route.waypoints[i - 1];
+    const b = route.waypoints[i];
+    assert.equal(
+      segmentClearsLandAndReefs(a.x, a.z, b.x, b.z, REEF_HAZARDS, 4),
+      true,
+      `Route segment ${a.label}->${b.label} must not cross land or reefs`
+    );
+  }
+
+  // Docking evaluation enforces low speed inside harbor
+  const dockTooFast = evaluateDockingApproach(pdp.x + 5, pdp.z - 5, 14, 0, pdp);
+  assert.ok(dockTooFast);
+  assert.equal(dockTooFast.tooFast, true);
+  assert.equal(dockTooFast.canDockNow, false);
+
+  const dockSafe = evaluateDockingApproach(pdp.x + 5, pdp.z - 5, 3.2, 0, pdp);
+  assert.ok(dockSafe);
+  assert.equal(dockSafe.tooFast, false);
+  assert.equal(dockSafe.canDockNow, true);
+
+  // Pre-departure safety check flags storms and overload
+  const boat = getBoatById('chaloupe-1');
+  const storm = createInitialWeather('DANGEREUX');
+  const unsafeCheck = evaluatePreDepartureCheck({
+    boat,
+    hull: boat.maxHull * 0.4,
+    fuel: boat.maxFuel * 0.12,
+    cargoWeightKg: boat.cargoCapacityKg,
+    repairKits: 0,
+    hasInsurance: false,
+    weather: storm,
+  });
+  assert.equal(unsafeCheck.departureRisk, 'risqué');
+  assert.ok(unsafeCheck.warnings.length >= 3);
+
+  // Mission guidance produces directional angle & storm warning
+  const guidance = computeMissionGuidance({
+    playerX: pdp.x,
+    playerZ: pdp.z,
+    headingRad: 0,
+    speedKnots: 6,
+    fuel: 80,
+    maxFuel: 100,
+    cargoWeightKg: 100,
+    maxCargoKg: 500,
+    weather: storm,
+    activeMissions: [starter],
+    activeDistress: null,
+    selectedTargetPortId: null,
+    nearestPort: pdp,
+  });
+  assert.equal(guidance.dangerLevel, 'danger');
+  assert.ok(guidance.remainingDistanceNm > 0);
+
+  // Wave heights scale realistically from calm to storm & beginner assist gently nudges neutral rudder
+  let maxCalm = 0;
+  let maxStorm = 0;
+  for (let t = 0; t < 6; t += 0.2) {
+    maxCalm = Math.max(maxCalm, Math.abs(sampleOceanHeight(15, -20, t, 0.5)));
+    maxStorm = Math.max(maxStorm, Math.abs(sampleOceanHeight(15, -20, t, 3.0)));
+  }
+  assert.ok(maxStorm > maxCalm * 3.2, `Storm waves (${maxStorm}) must significantly exceed calm (${maxCalm})`);
+
+  const calmWeather = createInitialWeather('FAVORABLE');
+  const baseState: PlayerBoatState = {
+    boatId: boat.id,
+    x: 0,
+    z: 0,
+    vx: 0,
+    vz: -6,
+    heading: 0,
+    angularVelocity: 0,
+    throttle: 0.6,
+    rudder: 0,
+    sailTrim: 0,
+    sailSheetAngle: 0,
+    speedKnots: 8,
+    fuel: boat.maxFuel,
+    hull: boat.maxHull,
+    pitch: 0,
+    roll: 0,
+    heave: 0,
+    isGrounded: false,
+  };
+  const assisted = stepBoatPhysics(
+    baseState,
+    boat,
+    calmWeather,
+    {
+      throttleDelta: 0,
+      rudder: 0,
+      sailTrimDelta: 0,
+      cargoWeightKg: 0,
+      beginnerAssist: true,
+      assistTargetAngle: 0.5,
+    },
+    0.05,
+    1.0
+  );
+  assert.ok(Math.abs(assisted.rudder) > 0, 'Beginner assist should gently nudge neutral rudder toward route');
+});
+

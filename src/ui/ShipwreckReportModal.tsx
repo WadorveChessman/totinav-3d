@@ -3,6 +3,7 @@ import { AlertTriangle, Anchor, ShieldCheck } from 'lucide-react';
 import { ShipwreckReport } from '../types/game';
 
 interface ShipwreckReportModalProps {
+  captainName?: string;
   report: ShipwreckReport;
   totalDistanceNm: number;
   reputation: number;
@@ -10,6 +11,7 @@ interface ShipwreckReportModalProps {
 }
 
 export const ShipwreckReportModal: React.FC<ShipwreckReportModalProps> = ({
+  captainName,
   report,
   totalDistanceNm,
   reputation,
@@ -25,7 +27,7 @@ export const ShipwreckReportModal: React.FC<ShipwreckReportModalProps> = ({
           <AlertTriangle className="w-6 h-6 text-rose-400 shrink-0" />
           <div>
             <div className="text-[11px] uppercase tracking-wider text-rose-300 font-semibold">
-              Rapport d’Accident Maritime
+              Rapport d’Accident Maritime{captainName ? ` · Cap. ${captainName}` : ''}
             </div>
             <h2 className="font-display text-xl font-bold text-white">{report.causeTitle}</h2>
           </div>

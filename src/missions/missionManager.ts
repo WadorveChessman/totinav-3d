@@ -2,13 +2,48 @@ import { CAREER_MEDALS } from '../data/economyData';
 import { EXPLORATION_ZONES, FISHING_ZONES, LOCALITIES, getLocalityById } from '../data/worldData';
 import { Mission, PlayerCareerState } from '../types/game';
 
+export function createStarterCrossingMission(originPortId = 'port-de-paix'): Mission {
+  const fromBasseTerre = originPortId === 'basse-terre';
+  const origin = getLocalityById(fromBasseTerre ? 'basse-terre' : 'port-de-paix') || LOCALITIES[0];
+  const dest = getLocalityById(fromBasseTerre ? 'port-de-paix' : 'basse-terre') || LOCALITIES[0];
+
+  return {
+    id: `m-starter-${origin.id}-${dest.id}`,
+    title: `Livraison de marchandises : ${origin.name} → ${dest.name}`,
+    category: 'transport',
+    description: `Transportez une cargaison de marchandises de ${origin.name} (${origin.island}) jusqu’au quai de ${dest.name} (${dest.island}).`,
+    originPortId: origin.id,
+    targetPortId: dest.id,
+    passengersCount: 2,
+    rewardGourdes: 1450,
+    rewardRep: 30,
+    estimatedDurationMin: 3,
+    difficultyLabel: 'Facile',
+    identifiedRisks: ['Courants modérés du Canal de la Tortue', 'Surveiller les chaloupes et le Banc de Sable'],
+    navigationSteps: [
+      `Dirigez votre bateau vers la passe maritime de ${origin.name}.`,
+      'Suivez l’itinéraire vert/doré indiqué sur la carte et le compas.',
+      'Évitez les récifs signalés et croisez les autres embarcations prudemment.',
+      `À l’approche de ${dest.name}, réduisez votre vitesse sous 6 nds.`,
+      `Immobilisez le bateau dans la zone d’accostage et validez la livraison.`,
+    ],
+    elapsedSec: 0,
+    status: 'available',
+  };
+}
+
 export function generatePortMissions(portId: string, career: PlayerCareerState): Mission[] {
   const origin = getLocalityById(portId) || LOCALITIES[0];
   const others = LOCALITIES.filter((l) => l.id !== origin.id);
 
   // Pick deterministic destination choices based on port index so missions feel structured and reliable
   const originIdx = LOCALITIES.findIndex((l) => l.id === origin.id);
-  const destA = others[(originIdx * 3 + 1) % others.length];
+  const destA =
+    origin.id === 'basse-terre'
+      ? getLocalityById('port-de-paix')!
+      : origin.id === 'port-de-paix'
+        ? getLocalityById('basse-terre')!
+        : others[(originIdx * 3 + 1) % others.length];
   const destB = others[(originIdx * 5 + 4) % others.length];
   const nearestFishing = FISHING_ZONES[originIdx % FISHING_ZONES.length];
   const undiscovered = EXPLORATION_ZONES.find((z) => !career.discoveredZoneIds.includes(z.id)) || EXPLORATION_ZONES[0];
@@ -19,14 +54,26 @@ export function generatePortMissions(portId: string, career: PlayerCareerState):
   const missions: Mission[] = [
     {
       id: `m-trans-${origin.id}-${destA.id}`,
-      title: `Passagers vers ${destA.name}`,
+      title: `Livraison & Passagers : ${origin.name} → ${destA.name}`,
       category: 'transport',
-      description: `Embarquez des passagers de ${origin.name} jusqu’au quai de ${destA.name} (${destA.island}).`,
+      description: `Transportez des marchandises et des passagers de ${origin.name} jusqu’au quai de ${destA.name} (${destA.island}).`,
       originPortId: origin.id,
       targetPortId: destA.id,
       passengersCount: 4,
       rewardGourdes: Math.round(950 + distA * 5.2),
       rewardRep: 22,
+      estimatedDurationMin: Math.max(2, Math.round(distA / 45)),
+      difficultyLabel: distA > 220 ? 'Moyen' : 'Facile',
+      identifiedRisks:
+        distA > 220
+          ? ['Longue traversée côtière', 'Surveiller la jauge de carburant']
+          : ['Trafic maritime dans le canal', 'Ralentir à l’entrée du port'],
+      navigationSteps: [
+        `Quittez le port de ${origin.name} par le chenal balisé.`,
+        `Suivez l’itinéraire maritime sécurisé vers ${destA.name}.`,
+        `Évitez les récifs et maintenez une vitesse adaptée à la houle.`,
+        `Approchez ${destA.name}, entrez dans la zone d’accostage et validez.`,
+      ],
       elapsedSec: 0,
       status: 'available',
     },
@@ -34,13 +81,21 @@ export function generatePortMissions(portId: string, career: PlayerCareerState):
       id: `m-urgent-${origin.id}-${destB.id}`,
       title: `Livraison urgente à ${destB.name}`,
       category: 'transport',
-      description: `Acheminez du ravitaillement prioritaire vers ${destB.name} avant la fin du délai.`,
+      description: `Acheminez du ravitaillement prioritaire de ${origin.name} vers ${destB.name} avant la fin du délai.`,
       originPortId: origin.id,
       targetPortId: destB.id,
       isUrgent: true,
-      deadlineSec: Math.round(90 + distB * 0.55),
+      deadlineSec: Math.round(110 + distB * 0.6),
       rewardGourdes: Math.round(1650 + distB * 6.8),
       rewardRep: 35,
+      estimatedDurationMin: Math.max(2, Math.round(distB / 40)),
+      difficultyLabel: 'Exigeant',
+      identifiedRisks: ['Délai serré', 'Risque d’avarie en cas d’échouement'],
+      navigationSteps: [
+        `Appareillez immédiatement vers la passe de ${origin.name}.`,
+        `Maintenez un cap régulier en suivant les bouées du trajet vers ${destB.name}.`,
+        `Freinez à l’approche du quai de ${destB.name} pour valider sans heurt.`,
+      ],
       elapsedSec: 0,
       status: 'available',
     },
@@ -54,6 +109,14 @@ export function generatePortMissions(portId: string, career: PlayerCareerState):
       targetZoneName: nearestFishing.name,
       rewardGourdes: 2200,
       rewardRep: 48,
+      estimatedDurationMin: 3,
+      difficultyLabel: 'Moyen',
+      identifiedRisks: ['Houle du large', 'Manœuvre de rapprochement délicate'],
+      navigationSteps: [
+        `Prenez le large en direction de ${nearestFishing.name}.`,
+        'Surveillez le repère rouge sur votre radar.',
+        'Approchez doucement de l’embarcation et lancez le secours.',
+      ],
       elapsedSec: 0,
       status: 'available',
     },
@@ -67,6 +130,14 @@ export function generatePortMissions(portId: string, career: PlayerCareerState):
       targetZoneName: nearestFishing.name,
       rewardGourdes: 1450,
       rewardRep: 26,
+      estimatedDurationMin: 3,
+      difficultyLabel: 'Facile',
+      identifiedRisks: ['Poids supplémentaire en cale', 'Vérifier la météo avant le départ'],
+      navigationSteps: [
+        `Suivez le cap vers la zone de pêche ${nearestFishing.name}.`,
+        'Ralentissez sur le banc poissonneux et cliquez sur Pêcher.',
+        'Ramenez vos caisses au port pour les vendre au meilleur prix.',
+      ],
       elapsedSec: 0,
       status: 'available',
     },
@@ -80,6 +151,14 @@ export function generatePortMissions(portId: string, career: PlayerCareerState):
       targetZoneName: undiscovered.name,
       rewardGourdes: undiscovered.rewardGourdes,
       rewardRep: undiscovered.rewardRep,
+      estimatedDurationMin: 4,
+      difficultyLabel: 'Moyen',
+      identifiedRisks: ['Récifs côtiers peu profonds', 'Courants autour des caps'],
+      navigationSteps: [
+        `Tracez votre cap sur la carte maritime jusqu’à ${undiscovered.name}.`,
+        'Naviguez prudemment en contournant les hauts-fonds rouges.',
+        'Entrez dans la crique pour enregistrer la découverte.',
+      ],
       elapsedSec: 0,
       status: 'available',
     },

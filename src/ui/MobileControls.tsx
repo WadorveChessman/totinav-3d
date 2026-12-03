@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Camera, ChevronDown, ChevronUp, OctagonAlert, Pause, Wind } from 'lucide-react';
+import { Camera, ChevronDown, ChevronUp, Map as MapIcon, OctagonAlert, Pause, Wind } from 'lucide-react';
 import { PropulsionType } from '../types/game';
 
 interface MobileControlsProps {
@@ -13,6 +13,7 @@ interface MobileControlsProps {
   ) => void;
   onCycleCamera: () => void;
   onOpenPause: () => void;
+  onOpenMap: () => void;
 }
 
 export const MobileControls: React.FC<MobileControlsProps> = ({
@@ -20,6 +21,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onControlChange,
   onCycleCamera,
   onOpenPause,
+  onOpenMap,
 }) => {
   const padRef = useRef<HTMLDivElement>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
@@ -61,37 +63,54 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     emit();
   };
 
+  const resetStick = () => {
+    activePointer.current = null;
+    setKnob({ x: 0, y: 0 });
+    rudderRef.current = 0;
+    joyYRef.current = 0;
+    emit();
+  };
+
   return (
     <div
       data-testid="mobile-touch-controls"
-      className="fixed inset-x-0 bottom-16 sm:bottom-20 z-20 flex items-end justify-between px-3 sm:px-6 pointer-events-none"
+      className="fixed inset-x-0 bottom-[66px] sm:bottom-3 z-20 flex items-end justify-between px-3 sm:px-5 pointer-events-none"
     >
-      {/* Left Virtual Steering Joystick + Quick Camera/Pause */}
+      {/* Left Virtual Steering Joystick + Quick Map / Camera / Pause */}
       <div className="flex flex-col items-start gap-2 pointer-events-auto">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onClick={onOpenMap}
+            aria-label="Ouvrir la carte maritime"
+            className="h-10 sm:h-11 px-2.5 rounded-xl border border-teal-400/50 bg-[#061b2c]/92 text-teal-200 inline-flex items-center gap-1 text-[11px] font-semibold active:bg-teal-700/50 cursor-pointer"
+          >
+            <MapIcon className="w-4 h-4" />
+            <span>Carte</span>
+          </button>
+          <button
+            type="button"
             onClick={onCycleCamera}
             aria-label="Changer la caméra"
-            className="h-11 px-2.5 rounded-xl border border-sky-400/45 bg-[#061b2c]/90 text-sky-100 inline-flex items-center gap-1.5 text-[11px] font-semibold active:bg-sky-700/60 cursor-pointer"
+            className="h-10 sm:h-11 px-2.5 rounded-xl border border-sky-400/45 bg-[#061b2c]/92 text-sky-100 inline-flex items-center gap-1 text-[11px] font-semibold active:bg-sky-700/60 cursor-pointer"
           >
             <Camera className="w-4 h-4 text-sky-300" />
-            <span>Caméra</span>
+            <span>Cam</span>
           </button>
           <button
             type="button"
             onClick={onOpenPause}
             aria-label="Mettre le jeu en pause"
-            className="h-11 px-2.5 rounded-xl border border-slate-500/50 bg-[#061b2c]/90 text-slate-100 inline-flex items-center gap-1.5 text-[11px] font-semibold active:bg-slate-700/60 cursor-pointer"
+            className="h-10 sm:h-11 px-2.5 rounded-xl border border-slate-500/50 bg-[#061b2c]/92 text-slate-100 inline-flex items-center gap-1 text-[11px] font-semibold active:bg-slate-700/60 cursor-pointer"
           >
             <Pause className="w-4 h-4 text-amber-300" />
-            <span>Pause</span>
           </button>
         </div>
 
         <div
           ref={padRef}
           onPointerDown={(e) => {
+            e.stopPropagation();
             activePointer.current = e.pointerId;
             (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
             updateStick(e.clientX, e.clientY);
@@ -102,34 +121,26 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             }
           }}
           onPointerUp={(e) => {
-            if (activePointer.current === e.pointerId) {
-              activePointer.current = null;
-              setKnob({ x: 0, y: 0 });
-              rudderRef.current = 0;
-              joyYRef.current = 0;
-              emit();
-            }
+            if (activePointer.current === e.pointerId) resetStick();
           }}
-          onPointerCancel={() => {
-            activePointer.current = null;
-            setKnob({ x: 0, y: 0 });
-            rudderRef.current = 0;
-            joyYRef.current = 0;
-            emit();
-          }}
-          className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-sky-300/45 bg-[#061b2c]/80 touch-none flex items-center justify-center"
+          onPointerCancel={resetStick}
+          className="relative w-28 h-28 rounded-full border-2 border-sky-300/55 bg-[#061b2c]/82 touch-none flex items-center justify-center shadow-lg"
           aria-label="Joystick virtuel de direction"
         >
+          {/* Crosshair directional cues */}
+          <div className="absolute inset-3 rounded-full border border-sky-400/20 pointer-events-none" />
           <div
-            className="w-10 h-10 sm:w-11 sm:h-11 rounded-full border border-amber-300/80 bg-amber-400/30 pointer-events-none"
+            className="w-12 h-12 rounded-full border-2 border-amber-300/85 bg-amber-400/35 pointer-events-none transition-transform duration-75"
             style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
           />
-          <span className="absolute -bottom-4 text-[10px] text-slate-200 hud-text-shadow">Direction</span>
+          <span className="absolute bottom-1 text-[9px] font-medium text-sky-200/80 pointer-events-none">
+            Cap
+          </span>
         </div>
       </div>
 
-      {/* Right Touch Pedals (Sail Controls when sailboat/hybrid + Accelerate, Reverse, Brake) */}
-      <div className="flex items-end gap-1.5 sm:gap-2 pointer-events-auto">
+      {/* Right Well-Spaced Thumb Pedals */}
+      <div className="flex items-end gap-2 pointer-events-auto">
         {(propulsion === 'sail' || propulsion === 'hybrid') && (
           <div className="grid grid-cols-2 gap-1.5">
             <button
@@ -212,7 +223,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           </div>
         )}
 
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col items-end gap-2">
           <button
             type="button"
             onPointerDown={() => {
@@ -227,13 +238,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               thrustRef.current = 0;
               emit();
             }}
-            className="w-16 h-13 rounded-xl border border-amber-400/60 bg-[#082236]/92 text-amber-300 flex flex-col items-center justify-center active:bg-amber-500/35 cursor-pointer"
+            className="w-24 h-14 rounded-2xl border-2 border-amber-400/70 bg-[#082236]/92 text-amber-300 flex flex-col items-center justify-center active:bg-amber-500/35 shadow-lg cursor-pointer"
             aria-label="Accélérer"
           >
             <ChevronUp className="w-5 h-5" />
-            <span className="text-[10px] font-bold tracking-tight">Accélérer</span>
+            <span className="text-[11px] font-bold tracking-tight">Accélérer</span>
           </button>
-          <div className="flex gap-1.5">
+          <div className="flex gap-2">
             <button
               type="button"
               onPointerDown={() => {
@@ -248,11 +259,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 thrustRef.current = 0;
                 emit();
               }}
-              className="w-14 h-12 rounded-xl border border-slate-400/50 bg-[#082236]/92 text-slate-200 flex flex-col items-center justify-center active:bg-slate-600/40 cursor-pointer"
+              className="w-16 h-12 rounded-xl border border-slate-400/55 bg-[#082236]/92 text-slate-200 flex flex-col items-center justify-center active:bg-slate-600/40 cursor-pointer"
               aria-label="Ralentir et marche arrière"
             >
               <ChevronDown className="w-4 h-4" />
-              <span className="text-[9px] font-semibold">Arrière</span>
+              <span className="text-[10px] font-semibold">Arrière</span>
             </button>
             <button
               type="button"
@@ -268,11 +279,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 brakeRef.current = false;
                 emit();
               }}
-              className="w-14 h-12 rounded-xl border border-rose-400/55 bg-rose-950/85 text-rose-200 flex flex-col items-center justify-center active:bg-rose-600/40 cursor-pointer"
+              className="w-16 h-12 rounded-xl border border-rose-400/60 bg-rose-950/88 text-rose-200 flex flex-col items-center justify-center active:bg-rose-600/40 cursor-pointer"
               aria-label="Freinage progressif"
             >
               <OctagonAlert className="w-4 h-4" />
-              <span className="text-[9px] font-bold">Frein</span>
+              <span className="text-[10px] font-bold">Frein</span>
             </button>
           </div>
         </div>

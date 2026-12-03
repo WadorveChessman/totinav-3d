@@ -16,7 +16,8 @@ import {
   sellCargoProduct,
 } from './economy/marketSystem';
 import { HudTelemetrySnapshot, SceneManager } from './engine/SceneManager';
-import { evaluateEarnedMedals } from './missions/missionManager';
+import { createStarterCrossingMission, evaluateEarnedMedals } from './missions/missionManager';
+import { computeMissionGuidance } from './navigation/maritimeRouting';
 import { generateDistressEventFromFleet, findNearestLocality } from './rescue/distressEventManager';
 import { applyFieldRepairKit, buildIncident, stepPlayerIncident } from './rescue/incidentManager';
 import { evaluateAssistanceQuotes, resolveDispatchOutcome } from './rescue/rescueAI';
@@ -40,6 +41,7 @@ import {
 } from './storage/saveManager';
 import {
   ActiveIncident,
+  AppLanguage,
   AssistanceQuote,
   AssistanceServiceType,
   BoatCustomization,
@@ -57,6 +59,7 @@ import {
 } from './types/game';
 import { createInitialWeather } from './weather/weatherSystem';
 import { AssistanceModal } from './ui/AssistanceModal';
+import { CaptainHubModal } from './ui/CaptainHubModal';
 import { HudOverlay } from './ui/HudOverlay';
 import { OfflineIndicator } from './ui/OfflineIndicator';
 import { PassportModal } from './ui/PassportModal';
@@ -64,11 +67,30 @@ import { PauseModal } from './ui/PauseModal';
 import { PortModal } from './ui/PortModal';
 import { RescueOperationModal } from './ui/RescueOperationModal';
 import { ShipwreckReportModal } from './ui/ShipwreckReportModal';
-import { TitleScreen } from './ui/TitleScreen';
+import { HubTab, TitleScreen } from './ui/TitleScreen';
+import { TutorialBanner } from './ui/TutorialBanner';
 import { VhfRadioModal } from './ui/VhfRadioModal';
 
 function createInitialHud(save: SaveFileV6): HudTelemetrySnapshot {
   const boat = getBoatById(save.career.activeBoatId);
+  const weather = createInitialWeather(save.weatherLevel);
+  const nearestPort = LOCALITIES.find((l) => l.id === 'port-de-paix') || LOCALITIES[0];
+  const guidance = computeMissionGuidance({
+    playerX: save.playerPos.x,
+    playerZ: save.playerPos.z,
+    headingRad: save.playerPos.heading,
+    speedKnots: 0,
+    fuel: save.playerPos.fuel,
+    maxFuel: boat.maxFuel,
+    cargoWeightKg: getTotalCargoWeightKg(save.career.cargo),
+    maxCargoKg: boat.cargoCapacityKg,
+    weather,
+    activeMissions: save.career.activeMissions,
+    activeDistress: save.activeDistress ?? null,
+    selectedTargetPortId: null,
+    nearestPort,
+  });
+
   return {
     speedKnots: 0,
     headingDeg: Math.round((save.playerPos.heading * 180) / Math.PI),
@@ -81,11 +103,11 @@ function createInitialHud(save: SaveFileV6): HudTelemetrySnapshot {
     sailSheetAngle: 0,
     isBraking: false,
     isGrounded: false,
-    weather: createInitialWeather(save.weatherLevel),
+    weather,
     timeOfDayHours: save.timeOfDayHours,
     dayPhaseLabel: 'Matin',
     isNight: false,
-    nearestPort: LOCALITIES.find((l) => l.id === 'port-de-paix') || LOCALITIES[0],
+    nearestPort,
     nearestPortDistNm: 1.0,
     canDockPort: null,
     activeFishingZone: null,
@@ -97,6 +119,9 @@ function createInitialHud(save: SaveFileV6): HudTelemetrySnapshot {
     playerZ: save.playerPos.z,
     npcPositions: [],
     projectedLabels: [],
+    guidance,
+    docking: null,
+    selectedTargetPortId: null,
   };
 }
 
@@ -127,9 +152,15 @@ export default function App() {
   const [marketStock, setMarketStock] = useState<PortMarketStock>(() => createInitialMarketStock());
   const [dockedPortId, setDockedPortId] = useState<string | null>(null);
   const [showPassport, setShowPassport] = useState(false);
+  const [hubTab, setHubTab] = useState<HubTab | null>(null);
+  const [selectedTargetPortId, setSelectedTargetPortId] = useState<string | null>(null);
+  const [hasOpenedHubOrMap, setHasOpenedHubOrMap] = useState(false);
   const [muted, setMuted] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [migrationNotice] = useState<string | null>(initialLoad.current.migrationMessage || null);
+  const isAutostart = useRef(
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('autostart') === '1'
+  );
 
   // Integrated Gameplay Modules States
   const [activeIncident, setActiveIncident] = useState<ActiveIncident | null>(null);
@@ -253,6 +284,16 @@ export default function App() {
   useEffect(() => {
     sceneRef.current?.setActiveIncident(activeIncident);
   }, [activeIncident]);
+
+  // Sync route guidance & beginner assist into SceneManager
+  useEffect(() => {
+    sceneRef.current?.setGuidanceContext(
+      career.activeMissions,
+      activeDistress,
+      selectedTargetPortId,
+      Boolean(career.beginnerAssist)
+    );
+  }, [career.activeMissions, activeDistress, selectedTargetPortId, career.beginnerAssist]);
 
   // Mount Three.js SceneManager ONCE
   useEffect(() => {
@@ -579,8 +620,58 @@ export default function App() {
       document.activeElement.blur();
     }
     sceneRef.current?.audio.unlock();
+    setHubTab(null);
     setScreenState('playing');
   }, []);
+
+  const handleSaveProfile = useCallback(
+    (captainName: string, language: AppLanguage) => {
+      setCareer((prev) => {
+        const shouldAddStarter = !prev.profileCreated && prev.activeMissions.length === 0;
+        const next: PlayerCareerState = {
+          ...prev,
+          captainName,
+          language,
+          profileCreated: true,
+          activeMissions: shouldAddStarter ? [createStarterCrossingMission()] : prev.activeMissions,
+        };
+        saveGameNow(next);
+        return next;
+      });
+      showToast(
+        language === 'ht'
+          ? `Byenveni Kapitèn ${captainName} ! Pwofil ou anrejistre.`
+          : `Bienvenue Capitaine ${captainName} ! Profil enregistré.`
+      );
+    },
+    [saveGameNow, showToast]
+  );
+
+  const handleOpenHub = useCallback((tab: HubTab) => {
+    setHubTab(tab);
+    setHasOpenedHubOrMap(true);
+  }, []);
+
+  const handleToggleBeginnerAssist = useCallback(
+    (enabled: boolean) => {
+      setCareer((prev) => {
+        const next = { ...prev, beginnerAssist: enabled };
+        saveGameNow(next);
+        return next;
+      });
+      showToast(enabled ? 'Aide débutant activée.' : 'Aide débutant désactivée.');
+    },
+    [saveGameNow, showToast]
+  );
+
+  const handleCompleteTutorial = useCallback(() => {
+    setCareer((prev) => {
+      if (prev.tutorialCompleted) return prev;
+      const next = { ...prev, tutorialCompleted: true };
+      saveGameNow(next);
+      return next;
+    });
+  }, [saveGameNow]);
 
   const handleUseRepairKit = useCallback(() => {
     const mgr = sceneRef.current;
@@ -613,6 +704,13 @@ export default function App() {
     (portId: string) => {
       const port = getLocalityById(portId);
       if (!port) return;
+      const curSpeed = hudRef.current.speedKnots;
+      if (curSpeed > 6.8 && activeDistressRef.current?.phase !== 'player-towing') {
+        showToast(
+          `Vitesse excessive (${Math.round(curSpeed)} nds) ! Ralentissez sous 6 nds (Espace / Frein) pour accoster.`
+        );
+        return;
+      }
       sceneRef.current?.audio.playPortBell();
 
       // If player is returning to port with a towed vessel or evacuated passengers, complete rescue!
@@ -674,7 +772,7 @@ export default function App() {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
-      if (screenState === 'title' && !showPassport && (e.code === 'Enter' || e.code === 'Space')) {
+      if (screenState === 'title' && !showPassport && !hubTab && career.profileCreated && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         handleStartGame();
         return;
@@ -689,6 +787,8 @@ export default function App() {
           setShowVhfModal(false);
         } else if (showPassport) {
           setShowPassport(false);
+        } else if (hubTab) {
+          setHubTab(null);
         } else if (screenState === 'port') {
           setDockedPortId(null);
           setScreenState('playing');
@@ -723,6 +823,8 @@ export default function App() {
   }, [
     screenState,
     showPassport,
+    hubTab,
+    career.profileCreated,
     showVhfModal,
     showAssistanceModal,
     showRescueOpModal,
@@ -1295,13 +1397,13 @@ export default function App() {
 
       {screenState === 'title' && (
         <TitleScreen
-          captainName={career.captainName}
-          gourdes={career.gourdes}
+          career={career}
           activeBoatName={customActiveName}
           quality={quality}
           migrationNotice={migrationNotice}
           onStart={handleStartGame}
-          onOpenPassport={() => setShowPassport(true)}
+          onOpenHub={handleOpenHub}
+          onSaveProfile={handleSaveProfile}
           onChangeQuality={(q) => {
             setQuality(q);
             sceneRef.current?.setQuality(q);
@@ -1333,6 +1435,7 @@ export default function App() {
           }}
           onOpenPort={handleOpenPort}
           onOpenPassport={() => setShowPassport(true)}
+          onOpenHub={handleOpenHub}
           onOpenPause={() => setScreenState('paused')}
           onUseRepairKit={handleUseRepairKit}
           onOpenAssistance={() => setShowAssistanceModal(true)}
@@ -1348,8 +1451,19 @@ export default function App() {
         />
       )}
 
+      {screenState === 'playing' && !career.tutorialCompleted && !isAutostart.current && !hubTab && !showVhfModal && (
+        <TutorialBanner
+          language={career.language || 'fr'}
+          hud={hud}
+          hasOpenedMapOrHub={hasOpenedHubOrMap}
+          onOpenMap={() => handleOpenHub('carte')}
+          onComplete={handleCompleteTutorial}
+        />
+      )}
+
       {screenState === 'playing' && showVhfModal && activeDistress && (
         <VhfRadioModal
+          captainName={career.captainName}
           event={activeDistress}
           playerGourdes={career.gourdes}
           distanceNm={Number(
@@ -1431,10 +1545,11 @@ export default function App() {
           }}
           onSailToPortRoute={(targetId) => {
             const dest = getLocalityById(targetId);
+            setSelectedTargetPortId(targetId);
             setDockedPortId(null);
             setScreenState('playing');
             if (dest) {
-              showToast(`Cap défini vers ${dest.name} (${dest.island}) — bon vent !`);
+              showToast(`Cap défini vers ${dest.name} (${dest.island}) — suivez les bouées vertes !`);
             }
           }}
         />
@@ -1442,10 +1557,16 @@ export default function App() {
 
       {screenState === 'paused' && (
         <PauseModal
+          language={career.language || 'fr'}
           quality={quality}
           weatherLevel={hud.weather.level}
           timeOfDayHours={hud.timeOfDayHours}
+          beginnerAssist={Boolean(career.beginnerAssist)}
           onResume={() => setScreenState('playing')}
+          onOpenHub={() => {
+            setScreenState('playing');
+            handleOpenHub('carte');
+          }}
           onOpenPassport={() => setShowPassport(true)}
           onChangeQuality={(q) => {
             setQuality(q);
@@ -1454,6 +1575,7 @@ export default function App() {
           }}
           onChangeWeather={(w: WeatherLevel) => sceneRef.current?.setWeatherLevel(w)}
           onChangeTimeOfDay={(h) => sceneRef.current?.setTimeOfDay(h)}
+          onToggleBeginnerAssist={handleToggleBeginnerAssist}
           onReturnTitle={() => {
             saveGameNow();
             setScreenState('title');
@@ -1463,6 +1585,7 @@ export default function App() {
 
       {screenState === 'gameover' && shipwreckReport && (
         <ShipwreckReportModal
+          captainName={career.captainName}
           report={shipwreckReport}
           totalDistanceNm={career.totalDistanceNm}
           reputation={career.reputation}
@@ -1472,6 +1595,44 @@ export default function App() {
             sceneRef.current?.refuelAndRepair(true, true);
             saveGameNow();
             setScreenState('playing');
+          }}
+        />
+      )}
+
+      {hubTab && (
+        <CaptainHubModal
+          initialTab={hubTab}
+          career={career}
+          playerX={hud.playerX}
+          playerZ={hud.playerZ}
+          hull={hud.hull}
+          fuel={hud.fuel}
+          weather={hud.weather}
+          nearestPort={hud.nearestPort}
+          selectedTargetPortId={selectedTargetPortId}
+          npcPositions={hud.npcPositions}
+          isPlaying={screenState === 'playing'}
+          onClose={() => setHubTab(null)}
+          onStartSailing={handleStartGame}
+          onDelayDeparture={() => {
+            const nextW = sceneRef.current?.advanceTimeAndWeather(2);
+            showToast(
+              nextW
+                ? `Départ reporté (+2h) · Nouvelle météo : ${nextW.level}.`
+                : 'Départ reporté de 2 heures.'
+            );
+          }}
+          onSelectTargetPort={(portId) => {
+            setSelectedTargetPortId(portId);
+            const p = getLocalityById(portId);
+            if (p) showToast(`Itinéraire sûr tracé vers ${p.name}.`);
+          }}
+          onAcceptMission={handleAcceptMission}
+          onToggleBeginnerAssist={handleToggleBeginnerAssist}
+          onEquipOwnedBoat={handleBuyOrEquipBoat}
+          onOpenPassport={() => {
+            setHubTab(null);
+            setShowPassport(true);
           }}
         />
       )}
