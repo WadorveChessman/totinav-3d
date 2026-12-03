@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Anchor,
   Award,
   CheckCircle2,
   Clock,
@@ -11,6 +10,7 @@ import {
   Play,
   ShieldCheck,
   Ship,
+  TrendingUp,
   Trophy,
   User,
   Wrench,
@@ -18,12 +18,27 @@ import {
 } from 'lucide-react';
 import { CAPTAINS_ROSTER } from '../captains/captainsData';
 import { BOATS_CATALOG, getBoatById } from '../data/boatsData';
-import { CAPTAIN_DISTINCTIONS, CAREER_MEDALS, getRankForRep } from '../data/economyData';
-import { EXPLORATION_ZONES, FISHING_ZONES, LOCALITIES, REEF_HAZARDS, getLocalityById } from '../data/worldData';
-import { getTotalCargoWeightKg } from '../economy/marketSystem';
+import { CAPTAIN_DISTINCTIONS, CAREER_MEDALS } from '../data/economyData';
+import {
+  EXPLORATION_ZONES,
+  FISHING_ZONES,
+  GRANDE_TERRE_LOCALITIES,
+  LOCALITIES,
+  REEF_HAZARDS,
+  TORTUGA_LOCALITIES,
+  getLocalityById,
+} from '../data/worldData';
+import {
+  getCareerLevelForXp,
+  getCareerXpProgressPct,
+  getNextCareerLevelDef,
+} from '../difficulty/careerProgression';
+import { getTotalCargoVolumeM3, getTotalCargoWeightKg } from '../economy/cargoManager';
+import { getFinancialSummary } from '../economy/maritimeEconomy';
 import { getUiDict } from '../i18n/translations';
 import { createStarterCrossingMission, generatePortMissions } from '../missions/missionManager';
 import { computeSafeMaritimeRoute, evaluatePreDepartureCheck } from '../navigation/maritimeRouting';
+import { canVesselDockAtPort, getPortCategoryLabel } from '../ports/dockingManager';
 import { Locality, Mission, PlayerCareerState, WeatherState } from '../types/game';
 import { HubTab } from './TitleScreen';
 
@@ -49,6 +64,21 @@ interface CaptainHubModalProps {
   onOpenPassport: () => void;
 }
 
+const MAJOR_LABELED_PORT_IDS = new Set([
+  'tete-de-l-ile',
+  'la-vallee',
+  'basse-terre',
+  'cayonne',
+  'pointe-ouest',
+  'mole-saint-nicolas',
+  'jean-rabel',
+  'port-de-paix',
+  'saint-louis-du-nord',
+  'anse-a-foleur',
+  'borgne',
+  'cap-haitien',
+]);
+
 export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
   initialTab,
   career,
@@ -71,10 +101,16 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
   onOpenPassport,
 }) => {
   const [tab, setTab] = useState<HubTab>(initialTab);
+  const [hoveredPortId, setHoveredPortId] = useState<string | null>(null);
   const t = getUiDict(career.language);
   const activeBoat = getBoatById(career.activeBoatId);
   const cargoWeightKg = getTotalCargoWeightKg(career.cargo);
-  const rank = getRankForRep(career.reputation).title;
+  const cargoVolumeM3 = getTotalCargoVolumeM3(career.cargo);
+  const xp = career.xp ?? 0;
+  const levelDef = getCareerLevelForXp(xp);
+  const nextLevelDef = getNextCareerLevelDef(levelDef.level);
+  const xpPct = getCareerXpProgressPct(xp);
+  const fin = getFinancialSummary(career);
 
   const getMissionMeta = (m: Mission) => {
     const originPort = getLocalityById(m.originPortId);
@@ -98,6 +134,8 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
     getLocalityById(nearestPort?.id === 'basse-terre' ? 'port-de-paix' : 'basse-terre') ||
     LOCALITIES[0];
 
+  const targetDockCompat = canVesselDockAtPort(activeBoat.sizeClass, targetPort);
+
   const routePreview = useMemo(
     () =>
       computeSafeMaritimeRoute(
@@ -114,20 +152,34 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
         hull,
         fuel,
         cargoWeightKg,
+        cargoVolumeM3,
         repairKits: career.repairKits,
         hasInsurance: career.hasInsurance,
         weather,
         plannedDistanceNm: routePreview.totalDistanceNm,
       }),
-    [activeBoat, hull, fuel, cargoWeightKg, career.repairKits, career.hasInsurance, weather, routePreview.totalDistanceNm]
+    [
+      activeBoat,
+      hull,
+      fuel,
+      cargoWeightKg,
+      cargoVolumeM3,
+      career.repairKits,
+      career.hasInsurance,
+      weather,
+      routePreview.totalDistanceNm,
+    ]
   );
 
   const availableMissions = useMemo(
-    () => generatePortMissions(nearestPort?.id || 'port-de-paix', career),
+    () => generatePortMissions(nearestPort?.id || 'basse-terre', career),
     [nearestPort?.id, career]
   );
 
-  const starterMission = useMemo(() => createStarterCrossingMission(), []);
+  const starterMission = useMemo(
+    () => createStarterCrossingMission(nearestPort?.id || 'basse-terre'),
+    [nearestPort?.id]
+  );
 
   // Leaderboard combining player + named experienced/SuperStar captains
   const leaderboard = useMemo(() => {
@@ -139,26 +191,41 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
       isPlayer: false,
     }));
     const playerScore = Math.round(
-      career.reputation + career.completedMissionsCount * 35 + career.rescuesCount * 60 + career.totalDistanceNm * 3
+      career.reputation +
+        (career.xp ?? 0) * 0.4 +
+        career.completedMissionsCount * 35 +
+        career.rescuesCount * 60 +
+        career.totalDistanceNm * 3
     );
     return [
       ...npcEntries,
       {
         id: 'player',
         name: `${career.captainName} (Vous)`,
-        title: rank,
+        title: `Niv.${levelDef.level} · ${levelDef.title}`,
         score: playerScore,
         isPlayer: true,
       },
     ].sort((a, b) => b.score - a.score);
-  }, [career.captainName, career.reputation, career.completedMissionsCount, career.rescuesCount, career.totalDistanceNm, rank]);
+  }, [
+    career.captainName,
+    career.reputation,
+    career.xp,
+    career.completedMissionsCount,
+    career.rescuesCount,
+    career.totalDistanceNm,
+    levelDef.level,
+    levelDef.title,
+  ]);
 
-  // Map projection for interactive chart (640 x 340)
-  const mapW = 640;
-  const mapH = 340;
-  const toSvgX = (wx: number) => ((wx + 420) / 980) * mapW;
-  const toSvgY = (wz: number) => ((wz + 240) / 460) * mapH;
+  // Expanded Map projection covering Môle-Saint-Nicolas (-600) to Cap-Haïtien (+625)
+  const mapW = 720;
+  const mapH = 360;
+  const toSvgX = (wx: number) => ((wx + 660) / 1350) * mapW;
+  const toSvgY = (wz: number) => ((wz + 220) / 440) * mapH;
   const routePolyline = routePreview.waypoints.map((w) => `${toSvgX(w.x).toFixed(1)},${toSvgY(w.z).toFixed(1)}`).join(' ');
+
+  const grandeTerreShorePath = `M 0 ${mapH} L 0 ${toSvgY(128).toFixed(1)} L ${toSvgX(-600).toFixed(1)} ${toSvgY(118).toFixed(1)} L ${toSvgX(-475).toFixed(1)} ${toSvgY(104).toFixed(1)} L ${toSvgX(-375).toFixed(1)} ${toSvgY(92).toFixed(1)} L ${toSvgX(-180).toFixed(1)} ${toSvgY(74).toFixed(1)} L ${toSvgX(-35).toFixed(1)} ${toSvgY(58).toFixed(1)} L ${toSvgX(115).toFixed(1)} ${toSvgY(72).toFixed(1)} L ${toSvgX(225).toFixed(1)} ${toSvgY(86).toFixed(1)} L ${toSvgX(415).toFixed(1)} ${toSvgY(118).toFixed(1)} L ${toSvgX(625).toFixed(1)} ${toSvgY(146).toFixed(1)} L ${mapW} ${toSvgY(156).toFixed(1)} L ${mapW} ${mapH} Z`;
 
   return (
     <div
@@ -170,10 +237,10 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 bg-[#04121d] border-b border-slate-700/70">
           <div>
             <div className="text-[11px] uppercase tracking-wider text-amber-300 font-semibold">
-              TÒTINAV 6.6.6 · {career.captainName}
+              TÒTINAV 6.6.6 · {career.captainName} · Niveau {levelDef.level}/15
             </div>
             <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-              {rank} · {career.gourdes.toLocaleString('fr-FR')} HTG
+              {levelDef.title} · {career.gourdes.toLocaleString('fr-FR')} HTG
             </h2>
           </div>
 
@@ -204,7 +271,7 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
               { id: 'carriere', label: t.hubCareer, icon: User },
               { id: 'missions', label: t.hubMissions, icon: Compass },
               { id: 'bateau', label: t.hubBoat, icon: Ship },
-              { id: 'carte', label: t.hubMap, icon: MapIcon },
+              { id: 'carte', label: `${t.hubMap} (32)`, icon: MapIcon },
               { id: 'depart', label: t.hubDepart, icon: ShieldCheck },
             ] as const
           ).map((item) => {
@@ -232,16 +299,39 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
           {/* 1. MA CARRIÈRE */}
           {tab === 'carriere' && (
             <div className="space-y-5">
+              {/* XP Progression Banner */}
+              <div className="rounded-xl border border-amber-400/35 bg-[#092134] p-4 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-amber-300 font-bold">
+                      Niveau {levelDef.level}/15 · {levelDef.title}
+                    </span>
+                    <span className="text-slate-300 ml-2">({xp.toLocaleString('fr-FR')} XP)</span>
+                  </div>
+                  <div className="text-sky-200">
+                    {nextLevelDef
+                      ? `Prochain : Niv.${nextLevelDef.level} (${nextLevelDef.title}) à ${nextLevelDef.minXp} XP`
+                      : 'Rang suprême atteint'}
+                  </div>
+                </div>
+                <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div className="h-full bg-amber-400 transition-all" style={{ width: `${xpPct}%` }} />
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  Débloqué : <strong className="text-emerald-300">{levelDef.unlocksSummary}</strong>
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div className="rounded-xl border border-slate-700/70 bg-[#092134] p-3">
                   <div className="text-slate-400">Capitaine</div>
                   <div className="text-sm font-bold text-white mt-0.5">{career.captainName}</div>
-                  <div className="text-[11px] text-amber-300 mt-0.5">{rank}</div>
+                  <div className="text-[11px] text-amber-300 mt-0.5">{levelDef.title}</div>
                 </div>
                 <div className="rounded-xl border border-slate-700/70 bg-[#092134] p-3">
-                  <div className="text-slate-400">Réputation</div>
+                  <div className="text-slate-400">Réputation / Contrats</div>
                   <div className="font-mono-tabular text-lg font-bold text-emerald-300 mt-0.5">
-                    {career.reputation}
+                    {career.reputation} · {career.completedCommercialOrders || 0}
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-700/70 bg-[#092134] p-3">
@@ -251,9 +341,42 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-700/70 bg-[#092134] p-3">
-                  <div className="text-slate-400">Distance / Ports</div>
+                  <div className="text-slate-400">Distance / Localités</div>
                   <div className="font-mono-tabular text-lg font-bold text-white mt-0.5">
-                    {career.totalDistanceNm.toFixed(1)} MN · {career.visitedPortIds.length}/12
+                    {career.totalDistanceNm.toFixed(1)} MN · {career.visitedPortIds.length}/32
+                  </div>
+                </div>
+              </div>
+
+              {/* Financial Summary */}
+              <div className="rounded-xl border border-sky-400/25 bg-[#081f31] p-4 text-xs">
+                <h3 className="text-sm font-semibold text-emerald-300 mb-2 flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4" />
+                  Bilan Financier (Revenus, Carburant, Taxes &amp; Réparations)
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 font-mono-tabular">
+                  <div className="rounded-lg bg-[#0b273d] p-2.5">
+                    <div className="text-[10px] text-slate-400">Revenus</div>
+                    <div className="text-emerald-300 font-bold">+{fin.totalIncome.toLocaleString('fr-FR')} HTG</div>
+                  </div>
+                  <div className="rounded-lg bg-[#0b273d] p-2.5">
+                    <div className="text-[10px] text-slate-400">Carburant</div>
+                    <div className="text-rose-300 font-bold">-{fin.fuelExpenses.toLocaleString('fr-FR')} HTG</div>
+                  </div>
+                  <div className="rounded-lg bg-[#0b273d] p-2.5">
+                    <div className="text-[10px] text-slate-400">Taxes Port</div>
+                    <div className="text-rose-300 font-bold">-{fin.portFeeExpenses.toLocaleString('fr-FR')} HTG</div>
+                  </div>
+                  <div className="rounded-lg bg-[#0b273d] p-2.5">
+                    <div className="text-[10px] text-slate-400">Réparations</div>
+                    <div className="text-rose-300 font-bold">-{fin.repairExpenses.toLocaleString('fr-FR')} HTG</div>
+                  </div>
+                  <div className="rounded-lg bg-[#0b273d] p-2.5">
+                    <div className="text-[10px] text-slate-400">Solde Net</div>
+                    <div className={`font-bold ${fin.netBalance >= 0 ? 'text-amber-300' : 'text-rose-300'}`}>
+                      {fin.netBalance >= 0 ? '+' : ''}
+                      {fin.netBalance.toLocaleString('fr-FR')} HTG
+                    </div>
                   </div>
                 </div>
               </div>
@@ -348,7 +471,49 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
           {/* 2. MES MISSIONS */}
           {tab === 'missions' && (
             <div className="space-y-5">
-              {/* Active Missions with Full Guidance Sheet */}
+              {/* Active Commercial Contracts Summary */}
+              {career.commercialOrders && career.commercialOrders.some((o) => o.status === 'in-transit') && (
+                <div>
+                  <h3 className="text-sm font-semibold text-emerald-300 mb-2">
+                    Commandes commerciales en transit (
+                    {career.commercialOrders.filter((o) => o.status === 'in-transit').length})
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {career.commercialOrders
+                      .filter((o) => o.status === 'in-transit')
+                      .map((ord) => (
+                        <div
+                          key={ord.id}
+                          className="rounded-xl border border-emerald-400/45 bg-[#092624] p-3.5 space-y-2 text-xs"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-white">{ord.title}</span>
+                            <span className="font-mono-tabular text-amber-300">
+                              +{ord.totalRewardGourdes} HTG
+                            </span>
+                          </div>
+                          <div className="space-y-1">
+                            {ord.stops.map((s) => (
+                              <div
+                                key={s.stopId}
+                                className={`flex items-center justify-between px-2 py-1 rounded ${
+                                  s.delivered ? 'bg-emerald-950/70 text-emerald-300' : 'bg-[#071c29] text-slate-200'
+                                }`}
+                              >
+                                <span>
+                                  {s.clientName} → <strong>{s.destinationPortName}</strong>
+                                </span>
+                                <span>{s.delivered ? 'Livré' : `${s.payoutGourdes} HTG`}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Active Classic Missions */}
               <div>
                 <h3 className="text-sm font-semibold text-amber-300 mb-2">
                   Missions en cours ({career.activeMissions.length})
@@ -411,7 +576,7 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
               {/* Available Contracts near nearest port */}
               <div>
                 <h3 className="text-sm font-semibold text-sky-200 mb-2">
-                  Missions disponibles près de {nearestPort?.name || 'Port-de-Paix'}
+                  Missions disponibles près de {nearestPort?.name || 'Basse-Terre'}
                 </h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {availableMissions.map((m) => {
@@ -455,12 +620,16 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
             <div className="space-y-4">
               <div className="rounded-xl border border-sky-400/35 bg-[#092134] p-4 flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <div className="text-xs text-sky-300">{activeBoat.creoleName}</div>
+                  <div className="text-xs text-sky-300">
+                    {activeBoat.creoleName} · Gabarit <span className="uppercase font-bold text-amber-300">{activeBoat.sizeClass}</span>
+                  </div>
                   <h3 className="text-lg font-bold text-white">{activeBoat.name}</h3>
                   <p className="text-xs text-slate-300 mt-0.5">{activeBoat.description}</p>
                   <div className="mt-2 flex flex-wrap gap-3 text-xs font-mono-tabular text-slate-200">
                     <span>Vitesse max : {activeBoat.maxSpeedKnots} nds</span>
-                    <span>Cale : {cargoWeightKg}/{activeBoat.cargoCapacityKg} kg</span>
+                    <span>Poids : {cargoWeightKg}/{activeBoat.cargoCapacityKg} kg</span>
+                    <span>Volume : {cargoVolumeM3}/{activeBoat.cargoVolumeM3} m³</span>
+                    <span>Tirant : {activeBoat.draftMeters} m</span>
                     <span>Coque : {Math.round(hull)}/{activeBoat.maxHull}</span>
                     <span>Kits [F] : {career.repairKits}</span>
                   </div>
@@ -504,7 +673,7 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
                         <div>
                           <div className="text-sm font-semibold text-white">{b.name}</div>
                           <div className="text-[11px] text-slate-400 font-mono-tabular">
-                            {b.maxSpeedKnots} nds · {b.cargoCapacityKg} kg
+                            {b.maxSpeedKnots} nds · {b.cargoCapacityKg} kg · {b.cargoVolumeM3} m³ ({b.sizeClass})
                           </div>
                         </div>
                         <button
@@ -527,16 +696,18 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
             </div>
           )}
 
-          {/* 4. CARTE MARITIME INTERACTIVE */}
+          {/* 4. CARTE MARITIME INTERACTIVE (32 LOCALITÉS) */}
           {tab === 'carte' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="text-slate-200">
-                  Destination sélectionnée :{' '}
-                  <strong className="text-emerald-300">{targetPort.name}</strong> ({routePreview.totalDistanceNm} MN · Route sûre calculée)
+                  Destination : <strong className="text-emerald-300">{targetPort.name}</strong> ({targetPort.island} ·{' '}
+                  {getPortCategoryLabel(targetPort.portCategory)} · {routePreview.totalDistanceNm} MN)
                 </div>
-                <div className="text-[11px] text-slate-400">
-                  Touchez un port sur la carte pour tracer l’itinéraire maritime sûr.
+                <div className={`text-[11px] font-semibold ${targetDockCompat.allowed ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {targetDockCompat.allowed
+                    ? `Compatible avec ${activeBoat.name}`
+                    : targetDockCompat.reason}
                 </div>
               </div>
 
@@ -544,25 +715,22 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
                 <svg viewBox={`0 0 ${mapW} ${mapH}`} className="w-full h-auto rounded-lg bg-[#062a47]">
                   {/* Île de la Tortue */}
                   <ellipse
-                    cx={toSvgX(0)}
-                    cy={toSvgY(-112)}
-                    rx={(185 / 980) * mapW}
-                    ry={(42 / 460) * mapH}
+                    cx={toSvgX(-26)}
+                    cy={toSvgY(-130)}
+                    rx={(255 / 1350) * mapW}
+                    ry={(44 / 440) * mapH}
                     fill="#1f5c43"
                     stroke="#34d399"
-                    strokeOpacity="0.3"
+                    strokeOpacity="0.35"
                   />
-                  <text x={toSvgX(0)} y={toSvgY(-112)} textAnchor="middle" fill="#a7f3d0" fontSize="11" fontWeight="bold">
-                    ÎLE DE LA TORTUE
+                  <text x={toSvgX(-26)} y={toSvgY(-138)} textAnchor="middle" fill="#a7f3d0" fontSize="11" fontWeight="bold">
+                    ÎLE DE LA TORTUE (20 POINTS EST → OUEST)
                   </text>
 
-                  {/* Grande Terre coast */}
-                  <path
-                    d={`M 0 ${mapH} L 0 ${toSvgY(105)} Q ${mapW * 0.42} ${toSvgY(74)} ${mapW} ${toSvgY(155)} L ${mapW} ${mapH} Z`}
-                    fill="#224f38"
-                  />
-                  <text x={toSvgX(40)} y={toSvgY(150)} textAnchor="middle" fill="#bbf7d0" fontSize="11" fontWeight="bold">
-                    GRANDE TERRE (HAÏTI)
+                  {/* Grande Terre coast (Môle-Saint-Nicolas -> Cap-Haïtien) */}
+                  <path d={grandeTerreShorePath} fill="#224f38" />
+                  <text x={toSvgX(-20)} y={toSvgY(152)} textAnchor="middle" fill="#bbf7d0" fontSize="11" fontWeight="bold">
+                    GRANDE TERRE — CÔTE NORD-OUEST &amp; NORD (12 PORTS OUEST → EST)
                   </text>
 
                   {/* Safe Dijkstra Sea Route */}
@@ -570,38 +738,23 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
                     points={routePolyline}
                     fill="none"
                     stroke="#34d399"
-                    strokeWidth="2.8"
+                    strokeWidth="2.6"
                     strokeDasharray="6 4"
                   />
 
                   {/* Reefs & Sandbars */}
-                  {REEF_HAZARDS.map((r) => {
-                    const labelBelow =
-                      r.id === 'recif-cayonne' ||
-                      r.id === 'banc-tortue' ||
-                      r.id === 'recif-pointe-macon';
-                    return (
-                      <g key={r.id} className="pointer-events-none">
-                        <circle
-                          cx={toSvgX(r.x)}
-                          cy={toSvgY(r.z)}
-                          r={Math.max(6, (r.radius / 980) * mapW)}
-                          fill={r.isSandbar ? 'rgba(251,191,36,0.28)' : 'rgba(244,63,94,0.32)'}
-                          stroke={r.isSandbar ? '#fbbf24' : '#fb7185'}
-                          strokeWidth="1.2"
-                        />
-                        <text
-                          x={toSvgX(r.x)}
-                          y={toSvgY(r.z) + (labelBelow ? 16 : -10)}
-                          textAnchor="middle"
-                          fill={r.isSandbar ? '#fde68a' : '#fecdd3'}
-                          fontSize="7.2"
-                        >
-                          {r.name}
-                        </text>
-                      </g>
-                    );
-                  })}
+                  {REEF_HAZARDS.map((r) => (
+                    <g key={r.id} className="pointer-events-none">
+                      <circle
+                        cx={toSvgX(r.x)}
+                        cy={toSvgY(r.z)}
+                        r={Math.max(5, (r.radius / 1350) * mapW)}
+                        fill={r.isSandbar ? 'rgba(251,191,36,0.28)' : 'rgba(244,63,94,0.32)'}
+                        stroke={r.isSandbar ? '#fbbf24' : '#fb7185'}
+                        strokeWidth="1.1"
+                      />
+                    </g>
+                  ))}
 
                   {/* Fishing & Exploration Zones */}
                   {FISHING_ZONES.map((f) => (
@@ -609,10 +762,10 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
                       key={f.id}
                       cx={toSvgX(f.x)}
                       cy={toSvgY(f.z)}
-                      r={7}
+                      r={6}
                       fill="none"
                       stroke="#38bdf8"
-                      strokeWidth="1"
+                      strokeWidth="0.9"
                       strokeDasharray="2 2"
                     />
                   ))}
@@ -621,61 +774,84 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
                       key={ez.id}
                       cx={toSvgX(ez.x)}
                       cy={toSvgY(ez.z)}
-                      r={6}
+                      r={5}
                       fill="none"
                       stroke="#fbbf24"
-                      strokeWidth="1"
+                      strokeWidth="0.9"
                     />
                   ))}
 
                   {/* NPC Ships */}
                   {npcPositions.map((n) => (
-                    <circle key={n.id} cx={toSvgX(n.x)} cy={toSvgY(n.z)} r={3} fill="#93c5fd" opacity="0.85" />
+                    <circle key={n.id} cx={toSvgX(n.x)} cy={toSvgY(n.z)} r={2.8} fill="#93c5fd" opacity="0.85" />
                   ))}
 
-                  {/* 12 Clickable Ports */}
+                  {/* 32 Clickable Localities */}
                   {LOCALITIES.map((p) => {
                     const isSelected = p.id === targetPort.id;
-                    const labelAbove =
-                      p.id === 'basse-terre' ||
-                      p.id === 'cayonne' ||
-                      p.id === 'pointe-macon' ||
-                      p.id === 'mahe' ||
-                      p.id === 'la-pointe';
+                    const isHovered = p.id === hoveredPortId;
+                    const compat = canVesselDockAtPort(activeBoat.sizeClass, p).allowed;
+                    const showLabel = isSelected || isHovered || MAJOR_LABELED_PORT_IDS.has(p.id);
+                    const labelAbove = p.island === 'Île de la Tortue';
+
                     return (
                       <g
                         key={p.id}
                         onClick={() => onSelectTargetPort(p.id)}
+                        onMouseEnter={() => setHoveredPortId(p.id)}
+                        onMouseLeave={() => setHoveredPortId(null)}
                         className="cursor-pointer"
                       >
                         {isSelected && (
                           <circle
                             cx={toSvgX(p.x)}
                             cy={toSvgY(p.z)}
-                            r={11}
-                            fill="rgba(34,211,238,0.2)"
+                            r={10}
+                            fill="rgba(34,211,238,0.22)"
                             stroke="#22d3ee"
                             strokeWidth="2"
+                          />
+                        )}
+                        {!compat && (
+                          <circle
+                            cx={toSvgX(p.x)}
+                            cy={toSvgY(p.z)}
+                            r={6.5}
+                            fill="none"
+                            stroke="#fb7185"
+                            strokeWidth="1.2"
                           />
                         )}
                         <circle
                           cx={toSvgX(p.x)}
                           cy={toSvgY(p.z)}
-                          r={isSelected ? 5.5 : 4.2}
-                          fill={isSelected ? '#22d3ee' : '#f8fafc'}
+                          r={isSelected ? 5 : p.portCategory === 'C' ? 4.1 : p.portCategory === 'B' ? 3.4 : 2.7}
+                          fill={
+                            isSelected
+                              ? '#22d3ee'
+                              : !compat
+                                ? '#fda4af'
+                                : p.portCategory === 'C'
+                                  ? '#34d399'
+                                  : p.portCategory === 'B'
+                                    ? '#f8fafc'
+                                    : '#7dd3fc'
+                          }
                           stroke="#061826"
-                          strokeWidth="1.2"
+                          strokeWidth="1"
                         />
-                        <text
-                          x={toSvgX(p.x)}
-                          y={toSvgY(p.z) + (labelAbove ? -9 : 13)}
-                          textAnchor="middle"
-                          fill={isSelected ? '#67e8f9' : '#e2e8f0'}
-                          fontSize="8.8"
-                          fontWeight={isSelected ? 'bold' : 'normal'}
-                        >
-                          {p.name}
-                        </text>
+                        {showLabel && (
+                          <text
+                            x={toSvgX(p.x)}
+                            y={toSvgY(p.z) + (labelAbove ? -8 : 12)}
+                            textAnchor="middle"
+                            fill={isSelected ? '#67e8f9' : isHovered ? '#fde68a' : '#e2e8f0'}
+                            fontSize={isSelected || isHovered ? '8.5' : '7.4'}
+                            fontWeight={isSelected || isHovered ? 'bold' : 'normal'}
+                          >
+                            {p.name}
+                          </text>
+                        )}
                       </g>
                     );
                   })}
@@ -683,6 +859,65 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
                   {/* Player Vessel */}
                   <circle cx={toSvgX(playerX)} cy={toSvgY(playerZ)} r={5.5} fill="#fbbf24" stroke="#ffffff" strokeWidth="1.6" />
                 </svg>
+              </div>
+
+              {/* 32 Localities Quick Selector Directory */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="rounded-xl border border-slate-700/70 bg-[#081f31] p-3 space-y-2">
+                  <div className="font-semibold text-emerald-300">
+                    Île de la Tortue — 20 points (Est → Ouest)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {TORTUGA_LOCALITIES.map((p, idx) => {
+                      const selected = p.id === targetPort.id;
+                      const compat = canVesselDockAtPort(activeBoat.sizeClass, p).allowed;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => onSelectTargetPort(p.id)}
+                          className={`px-2 py-1 rounded-md border text-[11px] cursor-pointer ${
+                            selected
+                              ? 'border-cyan-400 bg-cyan-950/60 text-cyan-200 font-semibold'
+                              : compat
+                                ? 'border-slate-700 bg-[#0b273d] text-slate-200 hover:border-sky-400/50'
+                                : 'border-rose-500/40 bg-rose-950/30 text-rose-200'
+                          }`}
+                        >
+                          {idx + 1}. {p.name} ({p.portCategory})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-700/70 bg-[#081f31] p-3 space-y-2">
+                  <div className="font-semibold text-amber-300">
+                    Grande Terre — 12 destinations (Ouest → Est)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {GRANDE_TERRE_LOCALITIES.map((p, idx) => {
+                      const selected = p.id === targetPort.id;
+                      const compat = canVesselDockAtPort(activeBoat.sizeClass, p).allowed;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => onSelectTargetPort(p.id)}
+                          className={`px-2 py-1 rounded-md border text-[11px] cursor-pointer ${
+                            selected
+                              ? 'border-cyan-400 bg-cyan-950/60 text-cyan-200 font-semibold'
+                              : compat
+                                ? 'border-slate-700 bg-[#0b273d] text-slate-200 hover:border-sky-400/50'
+                                : 'border-rose-500/40 bg-rose-950/30 text-rose-200'
+                          }`}
+                        >
+                          {idx + 1}. {p.name} ({p.portCategory})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
 
               {/* Nearby Hazards & Waypoints Summary */}
@@ -727,6 +962,12 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
                 </span>
               </div>
 
+              {!targetDockCompat.allowed && (
+                <div className="rounded-xl border border-rose-500/60 bg-rose-950/50 p-3 text-xs text-rose-200">
+                  <strong>Alerte tirant d’eau :</strong> {targetDockCompat.reason}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
                 <div className="rounded-xl border border-slate-700/70 bg-[#081f31] p-3.5">
                   <div className="text-slate-400 flex items-center gap-1.5">
@@ -748,9 +989,9 @@ export const CaptainHubModal: React.FC<CaptainHubModalProps> = ({
                   <div className="mt-1 font-semibold text-emerald-300">{preCheck.safetyEquipmentText}</div>
                 </div>
                 <div className="rounded-xl border border-slate-700/70 bg-[#081f31] p-3.5">
-                  <div className="text-slate-400">Chargement en cale</div>
+                  <div className="text-slate-400">Poids &amp; Volume en cale</div>
                   <div className="mt-1 font-mono-tabular text-base font-bold text-white">
-                    {preCheck.cargoWeightKg} / {preCheck.maxCargoKg} kg
+                    {preCheck.cargoWeightKg} / {preCheck.maxCargoKg} kg · {cargoVolumeM3}/{activeBoat.cargoVolumeM3} m³
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-700/70 bg-[#081f31] p-3.5 sm:col-span-2">

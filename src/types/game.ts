@@ -11,10 +11,15 @@ export type WeatherLevel = 'FAVORABLE' | 'VARIABLE' | 'DÉFAVORABLE' | 'DANGEREU
 export type BoatCategory =
   | 'chaloupe-motorisee'
   | 'chaloupe-commerciale'
+  | 'grande-chaloupe-motorisee'
   | 'vedette-rapide'
   | 'bateau-peche'
   | 'bateau-transport'
+  | 'bateau-cargo-cotier'
+  | 'bateau-polyvalent'
   | 'grand-caboteur'
+  | 'bateau-transport-lourd'
+  | 'grand-navire-fret'
   | 'kanot-vwal'
   | 'voilier-plaisance'
   | 'voilier-transport'
@@ -24,25 +29,41 @@ export type BoatCategory =
 
 export type PropulsionType = 'motor' | 'sail' | 'hybrid';
 
+export type VesselSizeClass = 'petit' | 'moyen' | 'grand' | 'fret-lourd';
+
+export interface CargoHoldBounds {
+  width: number;
+  length: number;
+  deckY: number;
+  centerZ: number;
+  maxHeight: number;
+}
+
 export interface BoatSpec {
   id: string;
   name: string;
   creoleName: string;
   category: BoatCategory;
+  sizeClass: VesselSizeClass;
   propulsion: PropulsionType;
   price: number;
+  requiredLevel: number;
   maxSpeedKnots: number;
   enginePower: number; // 0 for pure sail
   sailEfficiency: number; // Voilier 2 has enhanced wind propulsion
   stability: number; // 0.4 - 1.0
+  waveResistance: number; // 0.3 - 1.0
   turnRate: number; // rad/s base
   cargoCapacityKg: number;
+  cargoVolumeM3: number;
   passengerCapacity: number;
   maxFuel: number; // liters
   fuelBurnPerSec: number;
   maxHull: number;
   lengthMeters: number;
   beamMeters: number;
+  draftMeters: number;
+  cargoHoldBounds: CargoHoldBounds;
   defaultHullColor: string;
   defaultTrimColor: string;
   description: string;
@@ -57,10 +78,18 @@ export interface BoatCustomization {
 
 export type IslandGroup = 'Île de la Tortue' | 'Grande Terre';
 
+export type PortCategory = 'A' | 'B' | 'C';
+
 export interface Locality {
   id: string;
   name: string;
   island: IslandGroup;
+  department?: 'Nord-Ouest' | 'Nord';
+  orderIndex: number; // E->W 1..20 for Tortuga, W->E 1..12 for Grande Terre
+  portCategory: PortCategory;
+  maxBoatClass: VesselSizeClass;
+  portFeeGourdes: number;
+  coordinateStatus: 'verified' | 'provisional';
   lat: number;
   lon: number;
   x: number;
@@ -113,20 +142,108 @@ export interface SeaLane {
   waypoints: Array<{ x: number; z: number }>;
 }
 
+export type ProductCatalogGroup =
+  | 'Alimentaires'
+  | 'Cosmétiques'
+  | 'Matériaux'
+  | 'Commerciaux'
+  | 'Agricoles';
+
+export type CargoVisualType = 'sack' | 'carton' | 'rebar' | 'pallet' | 'crate' | 'barrel';
+
 export interface TradeProduct {
   id: string;
   name: string;
   unit: string;
   weightKg: number;
+  volumeM3: number;
   basePrice: number;
   isRare?: boolean;
   category: 'Vivres' | 'Pêche' | 'Artisanat' | 'Matériaux' | 'Précieux';
+  catalogGroup: ProductCatalogGroup;
+  visualType: CargoVisualType;
+  transportCondition?: string;
+  minLevel?: number;
 }
 
 export interface CargoItem {
   productId: string;
   quantity: number;
   avgPurchasePrice: number;
+  orderId?: string;
+  clientName?: string;
+  destinationPortId?: string;
+}
+
+export interface CommercialClient {
+  id: string;
+  name: string;
+  sector: 'Quincaillerie' | 'Alimentation' | 'Cosmétique' | 'Agro-Commerce' | 'Distribution';
+  homePortId: string;
+}
+
+export interface CommercialStop {
+  stopId: string;
+  clientId: string;
+  clientName: string;
+  destinationPortId: string;
+  destinationPortName: string;
+  items: Array<{
+    productId: string;
+    quantity: number;
+  }>;
+  payoutGourdes: number;
+  delivered: boolean;
+  deliveredAt?: string;
+}
+
+export interface CommercialOrder {
+  id: string;
+  title: string;
+  originPortId: string;
+  originPortName: string;
+  stops: CommercialStop[];
+  isMultiClient: boolean;
+  requiredLevel: number;
+  totalWeightKg: number;
+  totalVolumeM3: number;
+  estimatedFuelCost: number;
+  estimatedPortFees: number;
+  totalRewardGourdes: number;
+  rewardXp: number;
+  rewardRep: number;
+  deadlineSec?: number;
+  elapsedSec: number;
+  status: 'available' | 'loading' | 'in-transit' | 'completed' | 'failed';
+  loadedAtOrigin: boolean;
+  riskLabel: string;
+}
+
+export interface LoadingProcessState {
+  active: boolean;
+  mode: 'loading' | 'unloading';
+  portId: string;
+  orderId: string;
+  clientName?: string;
+  progress: number; // 0..1
+  totalItems: number;
+  completedItems: number;
+  message: string;
+}
+
+export interface FinancialEntry {
+  id: string;
+  timestamp: string;
+  type: 'revenue' | 'fuel' | 'port-fee' | 'repair' | 'crew' | 'insurance' | 'penalty' | 'vessel' | 'trade';
+  amount: number; // positive = income, negative = expense
+  description: string;
+  orderId?: string;
+}
+
+export interface FleetVesselHealth {
+  hull: number;
+  fuel: number;
+  wearPct: number;
 }
 
 export type MissionCategory = 'transport' | 'secours' | 'peche' | 'exploration';
@@ -145,6 +262,7 @@ export interface Mission {
   passengersCount?: number;
   rewardGourdes: number;
   rewardRep: number;
+  rewardXp?: number;
   deadlineSec?: number;
   elapsedSec: number;
   isUrgent?: boolean;
@@ -220,6 +338,7 @@ export interface PlayerBoatState {
   pitch: number;
   roll: number;
   heave: number;
+  draftSink: number; // vertical sink from cargo load (m)
   isGrounded: boolean;
 }
 
@@ -237,10 +356,20 @@ export interface WeatherState {
   nextLevel: WeatherLevel;
 }
 
+export interface CareerLevelDef {
+  level: number;
+  title: string;
+  minXp: number;
+  minRep: number;
+  maxBoatSizeClass: VesselSizeClass;
+  unlocksSummary: string;
+}
+
 export interface RankDef {
   level: number;
   title: string;
   minRep: number;
+  minXp?: number;
 }
 
 export interface MedalDef {
@@ -356,7 +485,7 @@ export interface ShipwreckReport {
 export interface LogbookEntry {
   id: string;
   timestamp: string;
-  type: 'voyage' | 'trade' | 'mission' | 'rescue' | 'discovery' | 'career' | 'incident';
+  type: 'voyage' | 'trade' | 'mission' | 'rescue' | 'discovery' | 'career' | 'incident' | 'commerce';
   summary: string;
   gourdesDelta?: number;
 }
@@ -396,8 +525,45 @@ export interface DockingEvaluation {
   recommendedMaxKnots: number;
   tooFast: boolean;
   alignedOk: boolean;
+  vesselSizeAllowed: boolean;
+  dockingBlockedReason?: string;
   canDockNow: boolean;
   instruction: string;
+}
+
+export interface AutoDockingProgress {
+  active: boolean;
+  portId: string;
+  portName: string;
+  progress: number; // 0..1
+}
+
+export interface ArrivalChecklistItem {
+  label: string;
+  detail: string;
+  passed: boolean;
+}
+
+export interface ArrivalValidationReport {
+  portId: string;
+  portName: string;
+  portIsland: IslandGroup;
+  arrivalMessage: string;
+  outcome: 'success' | 'failed' | 'docked';
+  headline: string;
+  summary: string;
+  checklist: ArrivalChecklistItem[];
+  deliveryDetails: string[];
+  bonusGourdes: number;
+  penaltyGourdes: number;
+  netGourdesDelta: number;
+  xpEarned: number;
+  repDelta: number;
+  leveledUp: boolean;
+  newLevelTitle?: string;
+  newCareerLevel?: number;
+  failureReason?: string;
+  nextMissionHint?: string;
 }
 
 export interface PreDepartureCheck {
@@ -407,6 +573,8 @@ export interface PreDepartureCheck {
   safetyEquipmentText: string;
   cargoWeightKg: number;
   maxCargoKg: number;
+  cargoVolumeM3: number;
+  maxVolumeM3: number;
   isOverloaded: boolean;
   weatherLevel: WeatherLevel;
   nextWeatherLevel: WeatherLevel;
@@ -422,10 +590,16 @@ export interface PlayerCareerState {
   beginnerAssist?: boolean;
   gourdes: number;
   reputation: number;
+  xp: number;
+  careerLevel: number;
   ownedBoatIds: string[];
   activeBoatId: string;
   boatCustomizations: Record<string, BoatCustomization>;
+  fleetHealth: Record<string, FleetVesselHealth>;
   cargo: CargoItem[];
+  commercialOrders: CommercialOrder[];
+  completedCommercialOrders: number;
+  failedCommercialOrders: number;
   visitedPortIds: string[];
   discoveredZoneIds: string[];
   earnedMedalIds: string[];
@@ -443,6 +617,7 @@ export interface PlayerCareerState {
   totalLossGourdes: number;
   hasInsurance: boolean;
   fishingGearLevel: number; // 1 to 3
+  financialLedger: FinancialEntry[];
   logbook: LogbookEntry[];
 }
 

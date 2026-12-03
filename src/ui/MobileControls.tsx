@@ -74,7 +74,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   return (
     <div
       data-testid="mobile-touch-controls"
-      className="fixed inset-x-0 bottom-[66px] sm:bottom-3 z-20 flex items-end justify-between px-3 sm:px-5 pointer-events-none"
+      className="fixed inset-x-0 bottom-3 z-20 flex items-end justify-between px-3 sm:px-5 pointer-events-none"
     >
       {/* Left Virtual Steering Joystick + Quick Map / Camera / Pause */}
       <div className="flex flex-col items-start gap-2 pointer-events-auto">

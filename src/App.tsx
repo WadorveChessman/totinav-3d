@@ -2,22 +2,34 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getBoatById } from './data/boatsData';
 import { TRADE_PRODUCTS } from './data/economyData';
 import { EXPLORATION_ZONES, FISHING_ZONES, LOCALITIES, getLocalityById } from './data/worldData';
+import { startLoadingProcess, startUnloadingProcess, stepLoadingProcess } from './boats/LoadingSystem';
+import { getVesselHealth, updateVesselHealth } from './boats/boatFleetManager';
+import { awardCareerXp } from './difficulty/careerProgression';
 import {
   getCaptainDifficultyTier,
   evaluateEarnedDistinctions,
   getDifficultyProfile,
 } from './difficulty/difficultySystem';
+import { getTotalCargoWeightKg } from './economy/cargoManager';
+import { applyExpense, applyRevenue } from './economy/maritimeEconomy';
 import {
   PortMarketStock,
   applyNpcTradeImpact,
   buyCargoProduct,
   createInitialMarketStock,
-  getTotalCargoWeightKg,
   sellCargoProduct,
 } from './economy/marketSystem';
 import { HudTelemetrySnapshot, SceneManager } from './engine/SceneManager';
+import {
+  deliverClientStopAtPort,
+  loadCommercialOrderIntoCargo,
+  validateOrderAcceptance,
+} from './missions/commercialMissionManager';
 import { createStarterCrossingMission, evaluateEarnedMedals } from './missions/missionManager';
 import { computeMissionGuidance } from './navigation/maritimeRouting';
+import { validateAndResolvePortArrival } from './missions/arrivalValidation';
+import { getAutoDockTargetPortIds } from './ports/autoDockingManager';
+import { canVesselDockAtPort } from './ports/dockingManager';
 import { generateDistressEventFromFleet, findNearestLocality } from './rescue/distressEventManager';
 import { applyFieldRepairKit, buildIncident, stepPlayerIncident } from './rescue/incidentManager';
 import { evaluateAssistanceQuotes, resolveDispatchOutcome } from './rescue/rescueAI';
@@ -42,13 +54,16 @@ import {
 import {
   ActiveIncident,
   AppLanguage,
+  ArrivalValidationReport,
   AssistanceQuote,
   AssistanceServiceType,
   BoatCustomization,
   CameraMode,
+  CommercialOrder,
   DistressEvent,
   GameScreenState,
   GraphicsQuality,
+  LoadingProcessState,
   Mission,
   NpcBoatState,
   PlayerCareerState,
@@ -58,6 +73,7 @@ import {
   WeatherLevel,
 } from './types/game';
 import { createInitialWeather } from './weather/weatherSystem';
+import { ArrivalResultModal } from './ui/ArrivalResultModal';
 import { AssistanceModal } from './ui/AssistanceModal';
 import { CaptainHubModal } from './ui/CaptainHubModal';
 import { HudOverlay } from './ui/HudOverlay';
@@ -74,7 +90,7 @@ import { VhfRadioModal } from './ui/VhfRadioModal';
 function createInitialHud(save: SaveFileV6): HudTelemetrySnapshot {
   const boat = getBoatById(save.career.activeBoatId);
   const weather = createInitialWeather(save.weatherLevel);
-  const nearestPort = LOCALITIES.find((l) => l.id === 'port-de-paix') || LOCALITIES[0];
+  const nearestPort = LOCALITIES.find((l) => l.id === 'basse-terre') || LOCALITIES[0];
   const guidance = computeMissionGuidance({
     playerX: save.playerPos.x,
     playerZ: save.playerPos.z,
@@ -121,6 +137,7 @@ function createInitialHud(save: SaveFileV6): HudTelemetrySnapshot {
     projectedLabels: [],
     guidance,
     docking: null,
+    autoDocking: null,
     selectedTargetPortId: null,
   };
 }
@@ -151,6 +168,7 @@ export default function App() {
   const [hud, setHud] = useState<HudTelemetrySnapshot>(() => createInitialHud(initialSave));
   const [marketStock, setMarketStock] = useState<PortMarketStock>(() => createInitialMarketStock());
   const [dockedPortId, setDockedPortId] = useState<string | null>(null);
+  const [arrivalReport, setArrivalReport] = useState<ArrivalValidationReport | null>(null);
   const [showPassport, setShowPassport] = useState(false);
   const [hubTab, setHubTab] = useState<HubTab | null>(null);
   const [selectedTargetPortId, setSelectedTargetPortId] = useState<string | null>(null);
@@ -174,6 +192,7 @@ export default function App() {
     createVhfEntry('Station Port-de-Paix', 'Canal 16 actif sur tout le Canal de la Tortue.', false, 'CH 16 · Veille'),
   ]);
   const [shipwreckReport, setShipwreckReport] = useState<ShipwreckReport | null>(null);
+  const [loadingProcess, setLoadingProcess] = useState<LoadingProcessState | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
 
   const canvasMountRef = useRef<HTMLDivElement>(null);
@@ -183,6 +202,8 @@ export default function App() {
   const simElapsedSecRef = useRef<number>(0);
   const pendingPlayerAssistRef = useRef<PendingPlayerAssist | null>(null);
   const distressQuoteMapRef = useRef<Record<string, AssistanceQuote>>({});
+  const pendingLoadOrderRef = useRef<CommercialOrder | null>(null);
+  const pendingUnloadRef = useRef<{ orderId: string; stopId: string; portId: string } | null>(null);
 
   // Latest mutable refs for intervals & 60Hz scene callbacks
   const careerRef = useRef(career);
@@ -197,6 +218,9 @@ export default function App() {
   activeIncidentRef.current = activeIncident;
   const activeDistressRef = useRef(activeDistress);
   activeDistressRef.current = activeDistress;
+  const selectedTargetPortIdRef = useRef(selectedTargetPortId);
+  selectedTargetPortIdRef.current = selectedTargetPortId;
+  const autoDockCompletedHandlerRef = useRef<(portId: string) => void>(() => {});
 
   const difficultyTier = getCaptainDifficultyTier(career);
 
@@ -274,26 +298,101 @@ export default function App() {
     sceneRef.current?.setScreenState(screenState);
   }, [screenState]);
 
-  // Sync cargo weight to BoatPhysics
+  // Sync cargo weight, volume & 3D cargo hold visuals
   useEffect(() => {
-    const weight = getTotalCargoWeightKg(career.cargo);
-    sceneRef.current?.setCargoWeight(weight);
+    sceneRef.current?.setCargoState(career.cargo, 1);
   }, [career.cargo]);
+
+  // Step animated dock loading/unloading state machine (10Hz)
+  useEffect(() => {
+    if (!loadingProcess?.active) return;
+    const timer = window.setInterval(() => {
+      setLoadingProcess((prev) => {
+        if (!prev || !prev.active) return prev;
+        const stepped = stepLoadingProcess(prev, 0.1, 2.2);
+        sceneRef.current?.setLoadingActivity(stepped);
+
+        if (!stepped.active) {
+          if (stepped.mode === 'loading' && pendingLoadOrderRef.current) {
+            const ord = pendingLoadOrderRef.current;
+            pendingLoadOrderRef.current = null;
+            setCareer((cPrev) => {
+              const next = loadCommercialOrderIntoCargo(cPrev, ord);
+              saveGameNow(next);
+              return next;
+            });
+            sceneRef.current?.audio.playChime(true);
+            showToast(`Cargaison chargée en cale : ${ord.title} !`);
+          } else if (stepped.mode === 'unloading' && pendingUnloadRef.current) {
+            const { orderId, stopId, portId } = pendingUnloadRef.current;
+            pendingUnloadRef.current = null;
+            setCareer((cPrev) => {
+              const deliv = deliverClientStopAtPort(cPrev, portId, orderId, stopId);
+              if (!deliv.ok) return cPrev;
+              // Record revenue into financial ledger without double-adding gourdes
+              const withLedger = {
+                ...applyRevenue(
+                  {
+                    ...deliv.career,
+                    gourdes: Math.max(0, deliv.career.gourdes - deliv.payoutGourdes),
+                    totalProfitGourdes: Math.max(0, deliv.career.totalProfitGourdes - deliv.payoutGourdes),
+                  },
+                  'revenue',
+                  deliv.payoutGourdes,
+                  `Livraison ${deliv.clientName} (${getLocalityById(portId)?.name || portId})`,
+                  orderId
+                ),
+              };
+              withLedger.earnedMedalIds = evaluateEarnedMedals(withLedger);
+              withLedger.earnedDistinctionIds = evaluateEarnedDistinctions(withLedger);
+              saveGameNow(withLedger);
+              showToast(
+                `${deliv.clientName} livré ! +${deliv.payoutGourdes} HTG · +${deliv.xpEarned} XP${
+                  deliv.leveledUp ? ` · Niveau ${withLedger.careerLevel} (${deliv.newLevelTitle}) !` : ''
+                }`
+              );
+              return withLedger;
+            });
+            sceneRef.current?.audio.playChime(true);
+          }
+          window.setTimeout(() => {
+            sceneRef.current?.setLoadingActivity(null);
+            setLoadingProcess(null);
+          }, 900);
+        }
+        return stepped;
+      });
+    }, 100);
+
+    return () => window.clearInterval(timer);
+  }, [loadingProcess?.active, saveGameNow, showToast]);
 
   // Sync activeIncident into SceneManager physics
   useEffect(() => {
     sceneRef.current?.setActiveIncident(activeIncident);
   }, [activeIncident]);
 
-  // Sync route guidance & beginner assist into SceneManager
+  // Sync route guidance, auto-dock destination targets & beginner assist into SceneManager
   useEffect(() => {
+    const autoDockTargets = getAutoDockTargetPortIds(career, activeDistress, selectedTargetPortId);
     sceneRef.current?.setGuidanceContext(
       career.activeMissions,
       activeDistress,
       selectedTargetPortId,
-      Boolean(career.beginnerAssist)
+      Boolean(career.beginnerAssist),
+      autoDockTargets
     );
-  }, [career.activeMissions, activeDistress, selectedTargetPortId, career.beginnerAssist]);
+  }, [career, activeDistress, selectedTargetPortId]);
+
+  // Ensure autostart quick-launch gets the Basse-Terre -> Port-de-Paix starter mission active
+  useEffect(() => {
+    if (isAutostart.current && career.activeMissions.length === 0 && !career.profileCreated) {
+      setCareer((prev) => ({
+        ...prev,
+        activeMissions: [{ ...createStarterCrossingMission('basse-terre'), status: 'active' as const }],
+      }));
+    }
+  }, [career.activeMissions.length, career.profileCreated]);
 
   // Mount Three.js SceneManager ONCE
   useEffect(() => {
@@ -330,10 +429,9 @@ export default function App() {
           if (!zone) return;
           setCareer((prev) => {
             if (prev.discoveredZoneIds.includes(zoneId)) return prev;
-            const next: PlayerCareerState = {
+            const baseNext: PlayerCareerState = {
               ...prev,
               discoveredZoneIds: [...prev.discoveredZoneIds, zoneId],
-              gourdes: prev.gourdes + zone.rewardGourdes,
               reputation: prev.reputation + zone.rewardRep,
               logbook: [
                 {
@@ -346,6 +444,8 @@ export default function App() {
                 ...prev.logbook.slice(0, 49),
               ],
             };
+            let next = applyRevenue(baseNext, 'revenue', zone.rewardGourdes, `Découverte : ${zone.name}`);
+            let xpReward = 45;
             const expMission = next.activeMissions.find(
               (m) => m.category === 'exploration' && m.targetZoneName === zone.name
             );
@@ -353,13 +453,15 @@ export default function App() {
               next.activeMissions = next.activeMissions.filter((m) => m.id !== expMission.id);
               next.completedMissionsCount += 1;
               next.cleanMissionsStreak = (next.cleanMissionsStreak ?? 0) + 1;
-              next.gourdes += expMission.rewardGourdes;
+              next = applyRevenue(next, 'revenue', expMission.rewardGourdes, `Exploration : ${expMission.title}`);
               next.reputation += expMission.rewardRep;
+              xpReward += 65;
             }
+            next = awardCareerXp(next, xpReward).career;
             next.earnedMedalIds = evaluateEarnedMedals(next);
             next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
             sceneRef.current?.audio.playChime(true);
-            showToast(`Découverte : ${zone.name} (+${zone.rewardGourdes} HTG) !`);
+            showToast(`Découverte : ${zone.name} (+${zone.rewardGourdes} HTG · +${xpReward} XP) !`);
             return next;
           });
         },
@@ -495,6 +597,9 @@ export default function App() {
           setScreenState('gameover');
           saveGameNow(nextCareer);
         },
+        onAutoDockCompleted: (portId: string) => {
+          autoDockCompletedHandlerRef.current(portId);
+        },
       }
       );
     } catch (err) {
@@ -503,6 +608,7 @@ export default function App() {
     }
 
     sceneRef.current = mgr;
+    mgr.setCargoState(initialSave.career.cargo, 1);
     if (initialSave.activeDistress && initialSave.activeDistress.phase !== 'resolved' && initialSave.activeDistress.phase !== 'failed') {
       mgr.triggerNpcDistress(initialSave.activeDistress);
       if (initialSave.activeDistress.phase === 'player-towing' && initialSave.activeDistress.rescueMethod === 'remorquage') {
@@ -535,6 +641,22 @@ export default function App() {
 
       simElapsedSecRef.current += 1;
       const curCareer = careerRef.current;
+      const hasTimedTasks =
+        curCareer.activeMissions.some((m) => m.status !== 'completed' && m.status !== 'failed') ||
+        (curCareer.commercialOrders || []).some((o) => o.status === 'in-transit');
+      if (hasTimedTasks) {
+        setCareer((prev) => ({
+          ...prev,
+          activeMissions: prev.activeMissions.map((m) =>
+            m.status !== 'completed' && m.status !== 'failed'
+              ? { ...m, elapsedSec: (m.elapsedSec || 0) + 1 }
+              : m
+          ),
+          commercialOrders: (prev.commercialOrders || []).map((o) =>
+            o.status === 'in-transit' ? { ...o, elapsedSec: (o.elapsedSec || 0) + 1 } : o
+          ),
+        }));
+      }
       const tier = getCaptainDifficultyTier(curCareer);
       const diffProfile = getDifficultyProfile(tier);
       const player = mgr.getPlayerBoatState();
@@ -633,7 +755,9 @@ export default function App() {
           captainName,
           language,
           profileCreated: true,
-          activeMissions: shouldAddStarter ? [createStarterCrossingMission()] : prev.activeMissions,
+          activeMissions: shouldAddStarter
+            ? [{ ...createStarterCrossingMission('basse-terre'), status: 'active' as const }]
+            : prev.activeMissions,
         };
         saveGameNow(next);
         return next;
@@ -700,59 +824,106 @@ export default function App() {
     showToast(res.message);
   }, [saveGameNow, showToast]);
 
+  const resolveArrivalAtPort = useCallback(
+    (portId: string) => {
+      const port = getLocalityById(portId);
+      if (!port) return;
+      const boat = getBoatById(careerRef.current.activeBoatId);
+      const outcome = validateAndResolvePortArrival({
+        career: careerRef.current,
+        port,
+        boat,
+        hull: hudRef.current.hull,
+        activeDistress: activeDistressRef.current,
+      });
+
+      setCareer(outcome.career);
+      if (outcome.rescueCompleted) {
+        sceneRef.current?.setPlayerTowingNpc(null);
+        sceneRef.current?.clearNpcDistress(outcome.rescueCompleted.npcId);
+        setActiveDistress(null);
+        pushVhfLog(
+          formatRescueCompletionTransmission(
+            careerRef.current.captainName,
+            outcome.rescueCompleted,
+            port.name,
+            true
+          )
+        );
+      }
+      if (selectedTargetPortIdRef.current === portId) {
+        setSelectedTargetPortId(null);
+      }
+
+      sceneRef.current?.audio.playPortBell();
+      sceneRef.current?.audio.playChime(outcome.report.outcome !== 'failed');
+      saveGameNow(outcome.career, undefined, outcome.rescueCompleted ? null : undefined);
+
+      setDockedPortId(null);
+      setArrivalReport(outcome.report);
+      setScreenState('port');
+    },
+    [pushVhfLog, saveGameNow]
+  );
+
+  autoDockCompletedHandlerRef.current = resolveArrivalAtPort;
+
   const handleOpenPort = useCallback(
     (portId: string) => {
       const port = getLocalityById(portId);
       if (!port) return;
+      const boat = getBoatById(careerRef.current.activeBoatId);
+      const isEmergencyTow = activeDistressRef.current?.phase === 'player-towing';
+      const dockCheck = canVesselDockAtPort(boat.sizeClass, port);
+      if (!dockCheck.allowed && !isEmergencyTow) {
+        showToast(dockCheck.reason || `Accostage impossible à ${port.name} avec ce navire.`);
+        return;
+      }
+
       const curSpeed = hudRef.current.speedKnots;
-      if (curSpeed > 6.8 && activeDistressRef.current?.phase !== 'player-towing') {
+      if (curSpeed > 6.8 && !isEmergencyTow) {
         showToast(
           `Vitesse excessive (${Math.round(curSpeed)} nds) ! Ralentissez sous 6 nds (Espace / Frein) pour accoster.`
         );
         return;
       }
-      sceneRef.current?.audio.playPortBell();
 
-      // If player is returning to port with a towed vessel or evacuated passengers, complete rescue!
-      const curDistress = activeDistressRef.current;
-      if (curDistress && curDistress.phase === 'player-towing') {
-        sceneRef.current?.setPlayerTowingNpc(null);
-        sceneRef.current?.clearNpcDistress(curDistress.npcId);
-        setActiveDistress(null);
-        pushVhfLog(formatRescueCompletionTransmission(careerRef.current.captainName, curDistress, port.name, true));
-        setCareer((prev) => {
-          const withRescue = applyRescueSuccessRewards(
-            { ...prev, cleanMissionsStreak: (prev.cleanMissionsStreak ?? 0) + 1 },
-            curDistress
-          );
-          const visited = withRescue.visitedPortIds.includes(portId)
-            ? withRescue.visitedPortIds
-            : [...withRescue.visitedPortIds, portId];
-          const next = { ...withRescue, visitedPortIds: visited };
-          next.earnedMedalIds = evaluateEarnedMedals(next);
-          next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
-          saveGameNow(next, undefined, null);
-          return next;
-        });
-        sceneRef.current?.audio.playChime(true);
-        showToast(`Sauvetage achevé au port de ${port.name} ! +${curDistress.rewardGourdes} HTG`);
-      } else {
-        setCareer((prev) => {
-          const visited = prev.visitedPortIds.includes(portId)
-            ? prev.visitedPortIds
-            : [...prev.visitedPortIds, portId];
-          const next = { ...prev, visitedPortIds: visited };
-          next.earnedMedalIds = evaluateEarnedMedals(next);
-          next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
-          saveGameNow(next);
-          return next;
-        });
+      const hasMissionAtPort = careerRef.current.activeMissions.some(
+        (m) => m.status !== 'completed' && m.status !== 'failed' && m.category === 'transport' && m.targetPortId === portId
+      );
+      const hasCommercialAtPort = (careerRef.current.commercialOrders || []).some(
+        (o) => o.status === 'in-transit' && o.stops.some((s) => !s.delivered && s.destinationPortId === portId)
+      );
+
+      if (hasMissionAtPort || hasCommercialAtPort || isEmergencyTow) {
+        resolveArrivalAtPort(portId);
+        return;
       }
+
+      sceneRef.current?.audio.playPortBell();
+      const fee = Math.min(careerRef.current.gourdes, port.portFeeGourdes);
+      setCareer((prev) => {
+        const visited = prev.visitedPortIds.includes(portId)
+          ? prev.visitedPortIds
+          : [...prev.visitedPortIds, portId];
+        const isNewPort = !prev.visitedPortIds.includes(portId);
+        let next: PlayerCareerState = { ...prev, visitedPortIds: visited };
+        if (fee > 0) {
+          next = applyExpense(next, 'port-fee', fee, `Taxe d’escale — ${port.name}`, true).career;
+        }
+        if (isNewPort) {
+          next = awardCareerXp(next, 35).career;
+        }
+        next.earnedMedalIds = evaluateEarnedMedals(next);
+        next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
+        saveGameNow(next);
+        return next;
+      });
 
       setDockedPortId(portId);
       setScreenState('port');
     },
-    [pushVhfLog, saveGameNow, showToast]
+    [resolveArrivalAtPort, saveGameNow, showToast]
   );
 
   const handleCycleCamera = useCallback(
@@ -789,7 +960,15 @@ export default function App() {
           setShowPassport(false);
         } else if (hubTab) {
           setHubTab(null);
+        } else if (arrivalReport) {
+          sceneRef.current?.setAutoDockCooldownPort(arrivalReport.portId);
+          setArrivalReport(null);
+          setDockedPortId(null);
+          setScreenState('playing');
         } else if (screenState === 'port') {
+          if (dockedPortId) {
+            sceneRef.current?.setAutoDockCooldownPort(dockedPortId);
+          }
           setDockedPortId(null);
           setScreenState('playing');
         } else if (screenState === 'playing') {
@@ -824,6 +1003,8 @@ export default function App() {
     screenState,
     showPassport,
     hubTab,
+    arrivalReport,
+    dockedPortId,
     career.profileCreated,
     showVhfModal,
     showAssistanceModal,
@@ -860,19 +1041,21 @@ export default function App() {
       } else {
         nextCargo.push({ productId: prodId, quantity: qty, avgPurchasePrice: 0 });
       }
-      const next: PlayerCareerState = {
+      const nextBase: PlayerCareerState = {
         ...prev,
         cargo: nextCargo,
         fishCaughtKg: prev.fishCaughtKg + kgCaught,
         reputation: prev.reputation + 8,
       };
+      let next = awardCareerXp(nextBase, 18).career;
       const fishMission = next.activeMissions.find((m) => m.category === 'peche');
       if (fishMission) {
         next.activeMissions = next.activeMissions.filter((m) => m.id !== fishMission.id);
         next.completedMissionsCount += 1;
         next.cleanMissionsStreak = (next.cleanMissionsStreak ?? 0) + 1;
-        next.gourdes += fishMission.rewardGourdes;
+        next = applyRevenue(next, 'revenue', fishMission.rewardGourdes, `Pêche : ${fishMission.title}`);
         next.reputation += fishMission.rewardRep;
+        next = awardCareerXp(next, 55).career;
         showToast(`Pêche & Mission réussie : +${kgCaught} kg et +${fishMission.rewardGourdes} HTG !`);
       } else {
         showToast(`Pêche réussie à ${zone.name} : +${kgCaught} kg en cale !`);
@@ -1129,18 +1312,56 @@ export default function App() {
   // Port Actions
   const dockedPort = dockedPortId ? getLocalityById(dockedPortId) || null : null;
 
+  const handleAcceptCommercialOrder = (order: CommercialOrder) => {
+    if (!dockedPort) return;
+    if (loadingProcess?.active) {
+      showToast('Une opération de chargement est déjà en cours à quai.');
+      return;
+    }
+    const boat = getBoatById(career.activeBoatId);
+    const check = validateOrderAcceptance(order, boat, career);
+    if (!check.ok) {
+      showToast(check.reason || 'Commande impossible à accepter.');
+      return;
+    }
+    const proc = startLoadingProcess(order, dockedPort.id);
+    pendingLoadOrderRef.current = order;
+    setLoadingProcess(proc);
+    sceneRef.current?.setLoadingActivity(proc);
+    showToast(proc.message);
+  };
+
+  const handleDeliverCommercialStop = (orderId: string, stopId: string) => {
+    if (!dockedPort) return;
+    if (loadingProcess?.active) {
+      showToast('Déchargement déjà en cours à quai.');
+      return;
+    }
+    const order = career.commercialOrders.find((o) => o.id === orderId);
+    const stop = order?.stops.find((s) => s.stopId === stopId && s.destinationPortId === dockedPort.id && !s.delivered);
+    if (!order || !stop) return;
+    const totalItems = stop.items.reduce((sum, it) => sum + it.quantity, 0);
+    const proc = startUnloadingProcess(orderId, dockedPort.id, stop.clientName, totalItems);
+    pendingUnloadRef.current = { orderId, stopId, portId: dockedPort.id };
+    setLoadingProcess(proc);
+    sceneRef.current?.setLoadingActivity(proc);
+    showToast(proc.message);
+  };
+
   const handleBuyCargo = (productId: string, qty: number) => {
     if (!dockedPort) return;
     const boat = getBoatById(career.activeBoatId);
-    const res = buyCargoProduct(career, dockedPort, productId, qty, boat.cargoCapacityKg, marketStock);
+    const res = buyCargoProduct(career, dockedPort, productId, qty, boat.cargoCapacityKg, marketStock, boat.cargoVolumeM3);
     if (!res.ok) {
       showToast(res.error || 'Achat impossible');
       return;
     }
-    setCareer(res.career);
+    const cost = Math.max(0, career.gourdes - res.career.gourdes);
+    const logged = cost > 0 ? applyExpense({ ...res.career, gourdes: career.gourdes, totalLossGourdes: career.totalLossGourdes }, 'trade', cost, `Achat marchandise (${dockedPort.name})`).career : res.career;
+    setCareer(logged);
     setMarketStock(res.marketStock);
     sceneRef.current?.audio.playChime(true);
-    saveGameNow(res.career);
+    saveGameNow(logged);
   };
 
   const handleSellCargo = (productId: string, qty: number) => {
@@ -1150,13 +1371,21 @@ export default function App() {
       showToast(res.error || 'Vente impossible');
       return;
     }
-    res.career.earnedMedalIds = evaluateEarnedMedals(res.career);
-    res.career.earnedDistinctionIds = evaluateEarnedDistinctions(res.career);
-    setCareer(res.career);
+    const rev = Math.max(0, res.career.gourdes - career.gourdes);
+    let next = applyRevenue(
+      { ...res.career, gourdes: career.gourdes, totalProfitGourdes: career.totalProfitGourdes },
+      'trade',
+      rev,
+      `Vente marchandise (${dockedPort.name})`
+    );
+    next = awardCareerXp(next, Math.max(10, Math.round(rev * 0.03))).career;
+    next.earnedMedalIds = evaluateEarnedMedals(next);
+    next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
+    setCareer(next);
     setMarketStock(res.marketStock);
     sceneRef.current?.audio.playChime(true);
     showToast(`Cargaison vendue (${res.profit >= 0 ? '+' : ''}${res.profit} HTG de marge)`);
-    saveGameNow(res.career);
+    saveGameNow(next);
   };
 
   const handleAcceptMission = (mission: Mission) => {
@@ -1175,14 +1404,15 @@ export default function App() {
 
   const handleCompletePortMission = (mission: Mission) => {
     setCareer((prev) => {
-      const next: PlayerCareerState = {
+      const base: PlayerCareerState = {
         ...prev,
         activeMissions: prev.activeMissions.filter((m) => m.id !== mission.id),
         completedMissionsCount: prev.completedMissionsCount + 1,
         cleanMissionsStreak: (prev.cleanMissionsStreak ?? 0) + 1,
-        gourdes: prev.gourdes + mission.rewardGourdes,
         reputation: prev.reputation + mission.rewardRep,
       };
+      let next = applyRevenue(base, 'revenue', mission.rewardGourdes, `Mission : ${mission.title}`);
+      next = awardCareerXp(next, 65 + Math.round(mission.rewardGourdes * 0.04)).career;
       next.earnedMedalIds = evaluateEarnedMedals(next);
       next.earnedDistinctionIds = evaluateEarnedDistinctions(next);
       saveGameNow(next);
@@ -1196,14 +1426,25 @@ export default function App() {
   const handleBuyOrEquipBoat = (boatId: string) => {
     const target = getBoatById(boatId);
     const owned = career.ownedBoatIds.includes(boatId);
+    const snap = sceneRef.current?.getPlayerSnapshot();
+    const withCurrentHealth = snap
+      ? updateVesselHealth(career, career.activeBoatId, snap.hull, snap.fuel)
+      : career;
 
     if (owned) {
-      const next = { ...career, activeBoatId: boatId };
+      const targetHealth = getVesselHealth(withCurrentHealth, boatId);
+      const next = { ...withCurrentHealth, activeBoatId: boatId };
       setCareer(next);
       sceneRef.current?.rebuildPlayerBoat(boatId, next.boatCustomizations[boatId]);
-      sceneRef.current?.refuelAndRepair(true, true);
+      sceneRef.current?.applyExternalHullFuelUpdate(targetHealth.hull, targetHealth.fuel);
       saveGameNow(next);
       showToast(`Navire équipé : ${target.name}`);
+      return;
+    }
+
+    const level = career.careerLevel || 1;
+    if (level < target.requiredLevel) {
+      showToast(`Niveau ${target.requiredLevel} requis pour acquérir ${target.name}.`);
       return;
     }
 
@@ -1212,10 +1453,20 @@ export default function App() {
       return;
     }
 
+    const bought = applyExpense(
+      withCurrentHealth,
+      'vessel',
+      target.price,
+      `Achat navire : ${target.name}`
+    );
+    if (!bought.ok) {
+      showToast('Fonds en Gourdes insuffisants.');
+      return;
+    }
+
     const next: PlayerCareerState = {
-      ...career,
-      gourdes: career.gourdes - target.price,
-      ownedBoatIds: [...career.ownedBoatIds, boatId],
+      ...bought.career,
+      ownedBoatIds: [...bought.career.ownedBoatIds, boatId],
       activeBoatId: boatId,
     };
     next.earnedMedalIds = evaluateEarnedMedals(next);
@@ -1248,11 +1499,12 @@ export default function App() {
   const handleRepairHull = () => {
     const boat = getBoatById(career.activeBoatId);
     const cost = Math.max(0, Math.round((boat.maxHull - hud.hull) * 4.5));
-    if (career.gourdes < cost) {
+    const exp = applyExpense(career, 'repair', cost, `Réparation coque — ${boat.name}`);
+    if (!exp.ok) {
       showToast('Fonds insuffisants pour la réparation.');
       return;
     }
-    const next = { ...career, gourdes: career.gourdes - cost };
+    const next = updateVesselHealth(exp.career, boat.id, boat.maxHull, hud.fuel);
     setCareer(next);
     setActiveIncident(null);
     sceneRef.current?.setActiveIncident(null);
@@ -1264,11 +1516,12 @@ export default function App() {
   const handleRefuel = () => {
     const boat = getBoatById(career.activeBoatId);
     const cost = boat.maxFuel > 0 ? Math.max(0, Math.round((boat.maxFuel - hud.fuel) * 3.2)) : 0;
-    if (career.gourdes < cost) {
+    const exp = applyExpense(career, 'fuel', cost, `Ravitaillement carburant — ${boat.name}`);
+    if (!exp.ok) {
       showToast('Fonds insuffisants pour le ravitaillement.');
       return;
     }
-    const next = { ...career, gourdes: career.gourdes - cost };
+    const next = updateVesselHealth(exp.career, boat.id, hud.hull, boat.maxFuel);
     setCareer(next);
     if (activeIncident?.type === 'manque-carburant') {
       setActiveIncident(null);
@@ -1281,14 +1534,14 @@ export default function App() {
 
   const handleBuyRepairKit = () => {
     const kitPrice = 280;
-    if (career.gourdes < kitPrice) {
+    const exp = applyExpense(career, 'repair', kitPrice, 'Achat 1 kit de réparation [F]');
+    if (!exp.ok) {
       showToast('Fonds insuffisants (280 HTG par kit).');
       return;
     }
     const next = {
-      ...career,
-      gourdes: career.gourdes - kitPrice,
-      repairKits: (career.repairKits ?? 0) + 1,
+      ...exp.career,
+      repairKits: (exp.career.repairKits ?? 0) + 1,
     };
     setCareer(next);
     sceneRef.current?.audio.playChime(true);
@@ -1348,14 +1601,21 @@ export default function App() {
     setQuality(fresh.graphicsQuality);
     setActiveIncident(null);
     setActiveDistress(null);
+    setArrivalReport(null);
+    setDockedPortId(null);
+    setSelectedTargetPortId(null);
+    setLoadingProcess(null);
+    pendingLoadOrderRef.current = null;
+    pendingUnloadRef.current = null;
     sceneRef.current?.setActiveIncident(null);
+    sceneRef.current?.setLoadingActivity(null);
     sceneRef.current?.setPlayerTowingNpc(null);
     sceneRef.current?.rebuildPlayerBoat(fresh.career.activeBoatId);
-    sceneRef.current?.teleportToPort('port-de-paix');
+    sceneRef.current?.teleportToPort('basse-terre');
     sceneRef.current?.refuelAndRepair(true, true);
     persistSaveToStorage(fresh, window.localStorage);
     setShowPassport(false);
-    showToast('Nouvelle carrière démarrée à Port-de-Paix.');
+    showToast('Nouvelle carrière démarrée à Basse-Terre (Île de la Tortue).');
   };
 
   const activeBoat = getBoatById(career.activeBoatId);
@@ -1420,6 +1680,7 @@ export default function App() {
           difficultyTier={difficultyTier}
           activeIncident={activeIncident}
           activeDistress={activeDistress}
+          loadingState={loadingProcess}
           vhfLogs={vhfLogs}
           cameraMode={cameraMode}
           muted={muted}
@@ -1498,17 +1759,45 @@ export default function App() {
         />
       )}
 
-      {screenState === 'port' && dockedPort && (
+      {screenState === 'port' && arrivalReport && (
+        <ArrivalResultModal
+          report={arrivalReport}
+          captainName={career.captainName}
+          currentGourdes={career.gourdes}
+          careerLevel={career.careerLevel}
+          onContinue={() => {
+            sceneRef.current?.setAutoDockCooldownPort(arrivalReport.portId);
+            setArrivalReport(null);
+            setDockedPortId(null);
+            setScreenState('playing');
+          }}
+          onOpenPortDetails={() => {
+            const pid = arrivalReport.portId;
+            sceneRef.current?.setAutoDockCooldownPort(pid);
+            setArrivalReport(null);
+            setDockedPortId(pid);
+            setScreenState('port');
+          }}
+        />
+      )}
+
+      {screenState === 'port' && !arrivalReport && dockedPort && (
         <PortModal
           port={dockedPort}
           career={career}
           marketStock={marketStock}
           hull={hud.hull}
           fuel={hud.fuel}
+          loadingState={loadingProcess}
           onClose={() => {
+            if (dockedPortId) {
+              sceneRef.current?.setAutoDockCooldownPort(dockedPortId);
+            }
             setDockedPortId(null);
             setScreenState('playing');
           }}
+          onAcceptCommercialOrder={handleAcceptCommercialOrder}
+          onDeliverCommercialStop={handleDeliverCommercialStop}
           onBuyCargo={handleBuyCargo}
           onSellCargo={handleSellCargo}
           onAcceptMission={handleAcceptMission}
@@ -1519,11 +1808,12 @@ export default function App() {
           onRefuel={handleRefuel}
           onBuyRepairKit={handleBuyRepairKit}
           onToggleInsurance={() => {
-            if (career.gourdes < 900) {
+            const exp = applyExpense(career, 'insurance', 900, 'Assurance maritime du bord');
+            if (!exp.ok) {
               showToast('Fonds insuffisants pour l’assurance.');
               return;
             }
-            const next = { ...career, gourdes: career.gourdes - 900, hasInsurance: true };
+            const next = { ...exp.career, hasInsurance: true };
             setCareer(next);
             saveGameNow(next);
             showToast('Assurance maritime activée !');
@@ -1545,6 +1835,9 @@ export default function App() {
           }}
           onSailToPortRoute={(targetId) => {
             const dest = getLocalityById(targetId);
+            if (dockedPortId) {
+              sceneRef.current?.setAutoDockCooldownPort(dockedPortId);
+            }
             setSelectedTargetPortId(targetId);
             setDockedPortId(null);
             setScreenState('playing');

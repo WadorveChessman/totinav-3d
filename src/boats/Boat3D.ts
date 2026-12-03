@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { BoatCustomization, BoatSpec } from '../types/game';
 
-export interface BoatMeshHandle {
+export interface BoatHoldMeshHandle {
+  cargoContainer: THREE.Group;
+  spec: BoatSpec;
+}
+
+export interface BoatMeshHandle extends BoatHoldMeshHandle {
   root: THREE.Group;
   hullGroup: THREE.Group;
   sailPivot?: THREE.Group;
@@ -13,12 +18,8 @@ export interface BoatMeshHandle {
   smokePuffs: THREE.Mesh[];
   flareBeacon: THREE.Mesh;
   crewArms: THREE.Mesh[];
-  spec: BoatSpec;
 }
 
-/**
- * Generates procedural wood-plank & painted-fiberglass CanvasTexture for hull micro-relief.
- */
 let cachedHullBump: THREE.CanvasTexture | null = null;
 function getHullBumpTexture(): THREE.CanvasTexture {
   if (cachedHullBump) return cachedHullBump;
@@ -49,7 +50,6 @@ function getWakeTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, 128, 256);
 
-  // Feathered V-shaped whitewater arms tapering from stern (top) to open sea (bottom)
   const gradCenter = ctx.createLinearGradient(0, 0, 0, 256);
   gradCenter.addColorStop(0, 'rgba(240, 249, 255, 0.85)');
   gradCenter.addColorStop(0.45, 'rgba(224, 242, 254, 0.35)');
@@ -64,7 +64,6 @@ function getWakeTexture(): THREE.CanvasTexture {
   ctx.closePath();
   ctx.fill();
 
-  // Left and right crisp foam Kelvin lines
   for (const dir of [-1, 1]) {
     const armGrad = ctx.createLinearGradient(64, 0, 64 + dir * 56, 240);
     armGrad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
@@ -86,9 +85,8 @@ function getWakeTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Builds a composite 5-to-11 part 3D vessel for each of the 13 boat classes in BOATS_CATALOG.
- * Bottom-center water-line pivot, custom hull/trim colors, sails, cabins, outboard/inboard engines,
- * port/starboard/masthead navigation lights, and stern wake ribbon.
+ * Builds composite 3D vessels for all 19 boat specs (from Kanòt a Vwal up to Grand Navire de Fret),
+ * with dynamic cargoContainer inside hullGroup so loaded cargo pitches & rolls cleanly with the hull.
  */
 export function buildBoat3D(
   spec: BoatSpec,
@@ -131,6 +129,11 @@ export function buildBoat3D(
     roughness: 0.2,
     metalness: 0.85,
   });
+  const craneMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.4,
+    metalness: 0.45,
+  });
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0x38bdf8,
     roughness: 0.08,
@@ -140,10 +143,9 @@ export function buildBoat3D(
     opacity: 0.72,
   });
 
-  // 1. Extruded boat hull silhouette (pointed bow at -Z, flat or rounded transom at +Z)
+  // 1. Extruded boat hull silhouette
   const hullShape = new THREE.Shape();
   if (spec.category === 'catamaran') {
-    // Catamaran twin hulls built below; central bridgedeck shape here
     hullShape.moveTo(0, -len * 0.42);
     hullShape.lineTo(beam * 0.55, -len * 0.25);
     hullShape.lineTo(beam * 0.55, len * 0.4);
@@ -151,7 +153,7 @@ export function buildBoat3D(
     hullShape.lineTo(-beam * 0.55, -len * 0.25);
     hullShape.closePath();
   } else {
-    hullShape.moveTo(0, -len * 0.55); // sharp bow
+    hullShape.moveTo(0, -len * 0.55);
     hullShape.quadraticCurveTo(beam * 0.56, -len * 0.2, beam * 0.48, len * 0.42);
     hullShape.lineTo(beam * 0.38, len * 0.48);
     hullShape.lineTo(-beam * 0.38, len * 0.48);
@@ -169,7 +171,6 @@ export function buildBoat3D(
   hullGeo.rotateX(Math.PI / 2);
 
   if (spec.category === 'catamaran') {
-    // Twin pontoons + raised bridgedeck
     const pontoonGeo = new THREE.CylinderGeometry(beam * 0.12, beam * 0.1, len * 0.96, 10);
     pontoonGeo.rotateX(Math.PI / 2);
     for (const side of [-1, 1]) {
@@ -195,66 +196,119 @@ export function buildBoat3D(
     hullMesh.receiveShadow = enableShadows;
     hullGroup.add(hullMesh);
 
-    // 2. Gunwale / trim rub-rail
     const gunwaleMesh = new THREE.Mesh(hullGeo, trimMat);
     gunwaleMesh.scale.set(1.04, 0.16, 1.02);
     gunwaleMesh.position.y = hullHeight * 0.62;
     hullGroup.add(gunwaleMesh);
 
-    // 3. Wooden deck inlay
     const deckMesh = new THREE.Mesh(hullGeo, deckMat);
     deckMesh.scale.set(0.84, 0.14, 0.88);
     deckMesh.position.y = hullHeight * 0.57;
     hullGroup.add(deckMesh);
   }
 
-  // 4. Category-specific Cabin / Wheelhouse / Benches
-  if (
+  // 2. Superstructures by vessel type
+  const isHeavyCommercial =
     spec.category === 'grand-caboteur' ||
     spec.category === 'bateau-transport' ||
-    spec.category === 'bateau-peche' ||
-    spec.category === 'voilier-croisiere'
-  ) {
-    // Wheelhouse + cargo hold hatch
+    spec.category === 'bateau-cargo-cotier' ||
+    spec.category === 'bateau-polyvalent' ||
+    spec.category === 'bateau-transport-lourd' ||
+    spec.category === 'grand-navire-fret';
+
+  if (isHeavyCommercial) {
+    const isFreighter =
+      spec.category === 'bateau-cargo-cotier' ||
+      spec.category === 'bateau-polyvalent' ||
+      spec.category === 'bateau-transport-lourd' ||
+      spec.category === 'grand-navire-fret' ||
+      spec.category === 'grand-caboteur';
+
+    // Aft bridge superstructure so the entire mid-forward deck is an authentic open cargo hold
+    const bridgeZ = len * 0.24;
+    const bridgeH = hullHeight * (spec.sizeClass === 'fret-lourd' ? 1.55 : 1.15);
     const cabin = new THREE.Mesh(
-      new THREE.BoxGeometry(beam * 0.58, hullHeight * 0.95, len * 0.28),
+      new THREE.BoxGeometry(beam * 0.64, bridgeH, len * 0.22),
       trimMat
     );
-    cabin.position.set(0, hullHeight * 0.98, spec.category === 'grand-caboteur' ? len * 0.16 : -len * 0.05);
+    cabin.position.set(0, hullHeight * 0.6 + bridgeH * 0.5, bridgeZ);
     cabin.castShadow = enableShadows;
     hullGroup.add(cabin);
 
+    // Upper bridge deck & windshield
     const roof = new THREE.Mesh(
-      new THREE.BoxGeometry(beam * 0.64, 0.09, len * 0.32),
+      new THREE.BoxGeometry(beam * 0.72, 0.12, len * 0.25),
       hullMat
     );
-    roof.position.set(0, hullHeight * 1.48, cabin.position.z);
+    roof.position.set(0, hullHeight * 0.6 + bridgeH + 0.06, bridgeZ);
     hullGroup.add(roof);
 
     const windshield = new THREE.Mesh(
-      new THREE.BoxGeometry(beam * 0.52, hullHeight * 0.34, 0.06),
+      new THREE.BoxGeometry(beam * 0.56, bridgeH * 0.34, 0.08),
       glassMat
     );
-    windshield.position.set(0, hullHeight * 1.18, cabin.position.z - len * 0.145);
+    windshield.position.set(0, hullHeight * 0.6 + bridgeH * 0.72, bridgeZ - len * 0.112);
     hullGroup.add(windshield);
 
-    // Cargo crates on deck for commercial transport & caboteurs
-    const crateMat = new THREE.MeshStandardMaterial({ color: 0xa16207, roughness: 0.85 });
-    for (let c = 0; c < 3; c++) {
-      const crate = new THREE.Mesh(
-        new THREE.BoxGeometry(beam * 0.22, hullHeight * 0.38, len * 0.11),
-        crateMat
+    // Exhaust funnel & radar mast on commercial ships
+    if (isFreighter) {
+      const funnel = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.16 * scale, 0.2 * scale, hullHeight * 0.75, 8),
+        hullMat
       );
-      crate.position.set((c - 1) * beam * 0.18, hullHeight * 0.78, -len * 0.18 + (c % 2) * 0.35);
-      hullGroup.add(crate);
+      funnel.position.set(0, hullHeight * 0.6 + bridgeH + hullHeight * 0.38, bridgeZ + len * 0.06);
+      hullGroup.add(funnel);
+
+      // Cargo hold coaming rail framing the hold area cleanly
+      const bounds = spec.cargoHoldBounds;
+      const coamingMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 });
+      const coamSideGeo = new THREE.BoxGeometry(0.08, 0.18, bounds.length + 0.16);
+      for (const sx of [-1, 1]) {
+        const rail = new THREE.Mesh(coamSideGeo, coamingMat);
+        rail.position.set(sx * (bounds.width * 0.5 + 0.06), bounds.deckY + 0.09, bounds.centerZ);
+        hullGroup.add(rail);
+      }
+
+      // Shipboard loading derrick / crane for heavy commercial ships
+      if (spec.sizeClass === 'grand' || spec.sizeClass === 'fret-lourd') {
+        const cranePost = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.11 * scale, 0.14 * scale, hullHeight * 1.6, 8),
+          craneMat
+        );
+        cranePost.position.set(-beam * 0.28, hullHeight * 0.6 + hullHeight * 0.8, len * 0.08);
+        hullGroup.add(cranePost);
+
+        const craneBoom = new THREE.Mesh(
+          new THREE.BoxGeometry(0.12 * scale, 0.12 * scale, len * 0.28),
+          craneMat
+        );
+        craneBoom.rotation.x = 0.42;
+        craneBoom.position.set(-beam * 0.28, hullHeight * 0.6 + hullHeight * 1.55, -len * 0.04);
+        hullGroup.add(craneBoom);
+      }
     }
+  } else if (spec.category === 'bateau-peche' || spec.category === 'voilier-croisiere') {
+    const cabin = new THREE.Mesh(
+      new THREE.BoxGeometry(beam * 0.56, hullHeight * 0.92, len * 0.26),
+      trimMat
+    );
+    cabin.position.set(0, hullHeight * 0.96, -len * 0.14);
+    cabin.castShadow = enableShadows;
+    hullGroup.add(cabin);
+
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(beam * 0.62, 0.09, len * 0.3), hullMat);
+    roof.position.set(0, hullHeight * 1.44, -len * 0.14);
+    hullGroup.add(roof);
+
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(beam * 0.5, hullHeight * 0.32, 0.06), glassMat);
+    windshield.position.set(0, hullHeight * 1.16, -len * 0.275);
+    hullGroup.add(windshield);
   } else if (spec.category === 'vedette-rapide' || spec.category === 'chaloupe-commerciale') {
-    // Sleek open-air canopy / windshield console
     const consoleMesh = new THREE.Mesh(
       new THREE.BoxGeometry(beam * 0.44, hullHeight * 0.65, len * 0.18),
       trimMat
     );
-    consoleMesh.position.set(0, hullHeight * 0.85, -len * 0.05);
+    consoleMesh.position.set(0, hullHeight * 0.85, -len * 0.16);
     hullGroup.add(consoleMesh);
 
     const visor = new THREE.Mesh(
@@ -262,40 +316,36 @@ export function buildBoat3D(
       glassMat
     );
     visor.rotation.x = -0.35;
-    visor.position.set(0, hullHeight * 1.18, -len * 0.12);
+    visor.position.set(0, hullHeight * 1.18, -len * 0.23);
     hullGroup.add(visor);
 
     if (spec.category === 'chaloupe-commerciale') {
-      // Sun canopy awning over passenger benches
-      const canopy = new THREE.Mesh(
-        new THREE.BoxGeometry(beam * 0.72, 0.07, len * 0.48),
-        trimMat
-      );
-      canopy.position.set(0, hullHeight * 1.68, len * 0.05);
+      const canopy = new THREE.Mesh(new THREE.BoxGeometry(beam * 0.72, 0.07, len * 0.36), trimMat);
+      canopy.position.set(0, hullHeight * 1.65, -len * 0.08);
       hullGroup.add(canopy);
       for (const sx of [-1, 1]) {
-        for (const sz of [-0.15, 0.25]) {
-          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, hullHeight * 1.1, 6), metalMat);
-          post.position.set(sx * beam * 0.32, hullHeight * 1.12, len * sz);
+        for (const sz of [-0.22, 0.08]) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, hullHeight * 1.08, 6), metalMat);
+          post.position.set(sx * beam * 0.32, hullHeight * 1.1, len * sz);
           hullGroup.add(post);
         }
       }
     }
   } else {
-    // Wooden thwarts / seats for chaloupes & kanòts
-    for (const bz of [-0.16, 0.12]) {
-      const bench = new THREE.Mesh(new THREE.BoxGeometry(beam * 0.68, 0.08, 0.32), deckMat);
+    for (const bz of [-0.22, 0.22]) {
+      const bench = new THREE.Mesh(new THREE.BoxGeometry(beam * 0.64, 0.07, 0.28), deckMat);
       bench.position.set(0, hullHeight * 0.62, len * bz);
       hullGroup.add(bench);
     }
   }
 
-  // 5. Outboard / Inboard Motor Unit
+  // 3. Outboard / Inboard Motor Unit
   if (spec.propulsion === 'motor' || spec.propulsion === 'hybrid') {
-    const motorCount = spec.id === 'superstar-chaloupe' || spec.id === 'vedette-1' ? 2 : 1;
+    const motorCount =
+      spec.id === 'superstar-chaloupe' || spec.id === 'vedette-1' || spec.sizeClass === 'fret-lourd' ? 2 : 1;
     const engineMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.75 });
     for (let m = 0; m < motorCount; m++) {
-      const mx = motorCount === 2 ? (m === 0 ? -0.28 : 0.28) : 0;
+      const mx = motorCount === 2 ? (m === 0 ? -0.3 * scale : 0.3 * scale) : 0;
       const motor = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.55, 0.36), engineMat);
       motor.position.set(mx, hullHeight * 0.58, len * 0.5);
       hullGroup.add(motor);
@@ -305,7 +355,7 @@ export function buildBoat3D(
     }
   }
 
-  // 6. Mast, Boom & Animated Sails for Sailboats & Hybrids
+  // 4. Mast, Boom & Animated Sails
   let sailPivot: THREE.Group | undefined;
   let sailMesh: THREE.Mesh | undefined;
   let jibMesh: THREE.Mesh | undefined;
@@ -323,7 +373,6 @@ export function buildBoat3D(
     sailPivot.position.set(0, hullHeight * 0.75, -len * 0.06);
     hullGroup.add(sailPivot);
 
-    // Main Sail triangular/curved geometry
     const mainSailGeo = new THREE.BufferGeometry();
     const boomLen = len * 0.56;
     const sailTop = mastHeight * 0.86;
@@ -349,13 +398,11 @@ export function buildBoat3D(
     sailMesh.castShadow = enableShadows;
     sailPivot.add(sailMesh);
 
-    // Boom spar
     const boom = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, boomLen, 8), metalMat);
     boom.rotation.x = Math.PI / 2;
     boom.position.set(0, 0.15, boomLen * 0.5);
     sailPivot.add(boom);
 
-    // Jib sail for Voilier 2, Voilier Sportif, Catamaran, Croisière
     if (spec.id !== 'kanot-vwal-1') {
       const jibGeo = new THREE.BufferGeometry();
       const jibVerts = new Float32Array([
@@ -375,34 +422,29 @@ export function buildBoat3D(
     }
   }
 
-  // 7. Navigation Lights (Port Red, Starboard Green, Mast/Stern White) for Night Navigation
+  // 5. Dynamic 3D Cargo Container (empty when 0% loaded, fills proportionally during loading/voyage)
+  const cargoContainer = new THREE.Group();
+  hullGroup.add(cargoContainer);
+
+  // 6. Navigation Lights
   const navLights: THREE.Mesh[] = [];
   const lightGeo = new THREE.SphereGeometry(0.075 * scale, 8, 8);
-  const redLight = new THREE.Mesh(
-    lightGeo,
-    new THREE.MeshBasicMaterial({ color: 0xff2a2a })
-  );
+  const redLight = new THREE.Mesh(lightGeo, new THREE.MeshBasicMaterial({ color: 0xff2a2a }));
   redLight.position.set(-beam * 0.44, hullHeight * 0.78, -len * 0.15);
   hullGroup.add(redLight);
   navLights.push(redLight);
 
-  const greenLight = new THREE.Mesh(
-    lightGeo,
-    new THREE.MeshBasicMaterial({ color: 0x22c55e })
-  );
+  const greenLight = new THREE.Mesh(lightGeo, new THREE.MeshBasicMaterial({ color: 0x22c55e }));
   greenLight.position.set(beam * 0.44, hullHeight * 0.78, -len * 0.15);
   hullGroup.add(greenLight);
   navLights.push(greenLight);
 
-  const sternWhite = new THREE.Mesh(
-    lightGeo,
-    new THREE.MeshBasicMaterial({ color: 0xfef9c3 })
-  );
+  const sternWhite = new THREE.Mesh(lightGeo, new THREE.MeshBasicMaterial({ color: 0xfef9c3 }));
   sternWhite.position.set(0, hullHeight * 1.1, len * 0.45);
   hullGroup.add(sternWhite);
   navLights.push(sternWhite);
 
-  // 8. Stern Wake Foam V-Ribbon (feathered radial/V texture)
+  // 7. Stern Wake Foam V-Ribbon
   const wakeGeo = new THREE.PlaneGeometry(beam * 2.1, len * 2.6);
   wakeGeo.rotateX(-Math.PI / 2);
   const wakeMat = new THREE.MeshBasicMaterial({
@@ -416,7 +458,7 @@ export function buildBoat3D(
   wakeMesh.position.set(0, 0.08, len * 1.65);
   root.add(wakeMesh);
 
-  // 9. Distress Visual Effects Group (Smoke puffs, Red Flare Beacon, Waving Crew)
+  // 8. Distress Visual Effects Group
   const distressGroup = new THREE.Group();
   distressGroup.visible = false;
   hullGroup.add(distressGroup);
@@ -442,7 +484,6 @@ export function buildBoat3D(
   flareBeacon.position.set(0, hullHeight * 2.8, 0);
   distressGroup.add(flareBeacon);
 
-  // Two waving crew silhouettes calling for help
   const crewArms: THREE.Mesh[] = [];
   const crewBodyMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.7 });
   for (const side of [-0.35, 0.35]) {
@@ -458,6 +499,7 @@ export function buildBoat3D(
   return {
     root,
     hullGroup,
+    cargoContainer,
     sailPivot,
     sailMesh,
     jibMesh,
@@ -482,7 +524,6 @@ export function updateBoatVisuals(
   sailSheetAngle = 0,
   inDistress = false
 ): void {
-  // Sail trim angle, sheet offset (I/U) & gentle wind flutter
   if (handle.sailPivot) {
     const relWind = windAngle - boatHeading;
     const swing = Math.sin(relWind) * 0.45 * Math.max(0.2, sailTrim) + sailSheetAngle * 0.45;
@@ -493,19 +534,16 @@ export function updateBoatVisuals(
     handle.sailPivot.scale.set(1, scaleY, 1);
   }
 
-  // Wake visibility & night tinting scale with vessel speed
   const wakeMat = handle.wakeMesh.material as THREE.MeshBasicMaterial;
   const clampedSpeed = Math.max(0, Math.min(1.2, speedRatio));
   wakeMat.opacity = clampedSpeed * (isNight ? 0.35 : 0.65);
   wakeMat.color.setHex(isNight ? 0x64748b : 0xf0f9ff);
   handle.wakeMesh.scale.set(0.78 + clampedSpeed * 0.45, 1, 0.45 + clampedSpeed * 1.05);
 
-  // Navigation lights brighten visibly at night
   for (const nl of handle.navLights) {
     nl.visible = isNight;
   }
 
-  // Distress smoke, flare & waving crew animation
   handle.distressGroup.visible = inDistress;
   if (inDistress) {
     handle.smokePuffs.forEach((puff, idx) => {

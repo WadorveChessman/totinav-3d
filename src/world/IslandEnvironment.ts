@@ -24,15 +24,15 @@ export class IslandEnvironment {
   }
 
   private buildTerrain(quality: GraphicsQuality, enableShadows: boolean): void {
-    const segsX = quality === 'bas' ? 90 : quality === 'moyen' ? 130 : 170;
-    const segsZ = quality === 'bas' ? 70 : quality === 'moyen' ? 95 : 120;
-    const width = 1350;
-    const depth = 720;
+    const segsX = quality === 'bas' ? 110 : quality === 'moyen' ? 160 : 210;
+    const segsZ = quality === 'bas' ? 76 : quality === 'moyen' ? 105 : 136;
+    const width = 1750;
+    const depth = 920;
 
     const geo = new THREE.PlaneGeometry(width, depth, segsX, segsZ);
     geo.rotateX(-Math.PI / 2);
-    // Center roughly over the channel & ports
-    geo.translate(40, 0, -25);
+    // Center over full North-West & North Haiti corridor (Môle-Saint-Nicolas to Cap-Haïtien + Tortuga)
+    geo.translate(0, 0, 35);
 
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
@@ -82,17 +82,17 @@ export class IslandEnvironment {
   }
 
   private buildPalms(quality: GraphicsQuality): void {
-    const maxPalms = quality === 'bas' ? 90 : quality === 'moyen' ? 160 : 240;
+    const maxPalms = quality === 'bas' ? 110 : quality === 'moyen' ? 200 : 300;
     const positions: Array<{ x: number; y: number; z: number; scale: number; rot: number }> = [];
 
-    // Sample deterministic coastal spots on Île de la Tortue and Grande Terre
-    for (let i = 0; i < 1600 && positions.length < maxPalms; i++) {
-      const rx = -440 + ((i * 73) % 980);
-      const rz = -210 + ((i * 137) % 440);
+    // Sample deterministic coastal spots on Île de la Tortue and Grande Terre (Môle to Cap)
+    for (let i = 0; i < 2400 && positions.length < maxPalms; i++) {
+      const rx = -660 + ((i * 89) % 1340);
+      const rz = -205 + ((i * 149) % 450);
       const h = sampleIslandTerrainHeight(rx, rz);
       if (h > 1.0 && h < 12.0) {
         // Keep clear of port plazas
-        const nearPort = LOCALITIES.some((p) => Math.hypot(p.x - rx, p.z - rz) < 22);
+        const nearPort = LOCALITIES.some((p) => Math.hypot(p.x - rx, p.z - rz) < 18);
         if (!nearPort) {
           positions.push({
             x: rx,

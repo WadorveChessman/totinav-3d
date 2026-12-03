@@ -14,6 +14,7 @@ import {
   Map as MapIcon,
   MessageSquare,
   Navigation,
+  Package,
   Pause,
   Radio,
   RotateCcw,
@@ -25,6 +26,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import { getBoatById } from '../data/boatsData';
+import { getCareerLevelForXp } from '../difficulty/careerProgression';
+import { getCargoFillRatios } from '../economy/cargoManager';
 import { HudTelemetrySnapshot } from '../engine/SceneManager';
 import { getUiDict } from '../i18n/translations';
 import {
@@ -32,6 +35,7 @@ import {
   CameraMode,
   DifficultyTier,
   DistressEvent,
+  LoadingProcessState,
   Mission,
   PlayerCareerState,
   VhfRadioLog,
@@ -46,6 +50,7 @@ interface HudOverlayProps {
   difficultyTier: DifficultyTier;
   activeIncident: ActiveIncident | null;
   activeDistress: DistressEvent | null;
+  loadingState?: LoadingProcessState | null;
   vhfLogs: VhfRadioLog[];
   cameraMode: CameraMode;
   muted: boolean;
@@ -80,6 +85,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   career,
   activeIncident,
   activeDistress,
+  loadingState,
   vhfLogs,
   cameraMode,
   muted,
@@ -136,6 +142,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const showTouchPad = touchPadOverride ?? viewportInfo.narrow;
   const boat = getBoatById(career.activeBoatId);
   const t = getUiDict(career.language);
+  const levelDef = getCareerLevelForXp(career.xp ?? 0);
+  const cargoFill = getCargoFillRatios(career.cargo, boat);
   const hullPct = Math.round((hud.hull / Math.max(1, hud.maxHull)) * 100);
   const fuelPct = hud.maxFuel > 0 ? Math.round((hud.fuel / hud.maxFuel) * 100) : 100;
 
@@ -169,6 +177,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         : t.dangerSafe;
 
   const latestVhf = vhfLogs[0] || null;
+  const dockBlocked = Boolean(
+    hud.docking && hud.docking.vesselSizeAllowed === false && activeDistress?.phase !== 'player-towing'
+  );
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none">
@@ -198,15 +209,19 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
         ))}
 
-      {/* Unified Top HUD Container (no overlapping fixed banners) */}
+      {/* Unified Top HUD Container */}
       <div className="fixed top-2 inset-x-2 sm:top-3.5 sm:inset-x-4 z-20 flex flex-col gap-1.5 pointer-events-none">
-        {/* Top Row: Left Telemetry + Center Compass/Alerts (md+) + Right Utility/Radar */}
         <div className="flex items-start justify-between gap-2">
           {/* Top-Left Essential Navigation Telemetry */}
-          <div className="flex flex-col gap-1.5 pointer-events-auto shrink-0 max-w-[54vw] sm:max-w-[250px] lg:max-w-[290px]">
+          <div className="flex flex-col gap-1.5 pointer-events-auto shrink-0 max-w-[54vw] sm:max-w-[260px] lg:max-w-[300px]">
             <div className="rounded-xl border border-sky-400/25 bg-[#061826]/90 px-2.5 py-1.5 sm:px-3 sm:py-2 shadow-lg">
-              <div className="flex items-center justify-between gap-2 text-[10px] text-amber-300/95 mb-1">
-                <span className="font-semibold truncate">Cap. {career.captainName}</span>
+              <div className="flex items-center justify-between gap-1.5 text-[10px] text-amber-300/95 mb-1">
+                <span className="font-semibold truncate">
+                  {/^(cap\.?|capitaine|kapitèn)(\s|$)/i.test(career.captainName.trim())
+                    ? career.captainName
+                    : `Cap. ${career.captainName}`}{' '}
+                  · Niv.{levelDef.level}
+                </span>
                 <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase shrink-0 ${dangerColor}`}>
                   {dangerLabel}
                 </span>
@@ -268,12 +283,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
 
               {!cleanView && (
-                <div className="mt-1 pt-1 border-t border-slate-700/60 flex items-center gap-1.5 text-[10px] text-slate-300">
-                  <span className="font-semibold text-sky-200">{hud.weather.level}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-0.5">
-                    <Wind className="w-3 h-3 text-sky-300" />
+                <div className="mt-1 pt-1 border-t border-slate-700/60 flex items-center justify-between gap-1.5 text-[10px] text-slate-300">
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <span className="font-semibold text-sky-200">{hud.weather.level}</span>
+                    <span aria-hidden="true">·</span>
+                    <Wind className="w-3 h-3 text-sky-300 shrink-0" />
                     {Math.round(hud.weather.windSpeedKnots)} nds
+                  </span>
+                  <span className="hidden sm:inline-flex items-center gap-1 font-mono-tabular text-sky-200 shrink-0">
+                    <Package className="w-3 h-3 text-amber-300" />
+                    {Math.round(cargoFill.weightKg)}kg·{cargoFill.volumeM3.toFixed(1)}m³
                   </span>
                 </div>
               )}
@@ -298,7 +317,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </button>
             )}
 
-            {/* Latest VHF Log (hidden on short landscape phone height so 3D water stays clear) */}
+            {/* Latest VHF Log */}
             {!cleanView && !viewportInfo.compactHeight && latestVhf && (
               <button
                 type="button"
@@ -312,7 +331,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             )}
           </div>
 
-          {/* Top-Center Guided Compass + Warnings + Docking + Toast (Tablet/Desktop & Landscape Phone) */}
+          {/* Top-Center Guided Compass + Warnings + Docking + Loading Progress + Toast */}
           <div className="hidden md:flex flex-col items-center gap-1.5 pointer-events-none max-w-[42vw] lg:max-w-md">
             <button
               type="button"
@@ -339,6 +358,43 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
             </button>
 
+            {hud.autoDocking?.active && (
+              <div
+                data-testid="hud-autodocking-banner"
+                className="w-full max-w-xs rounded-xl border border-emerald-400/70 bg-[#05251e]/95 px-3 py-2 text-[11px] text-emerald-100 shadow-lg"
+              >
+                <div className="flex items-center justify-between gap-2 font-semibold mb-1">
+                  <span className="truncate">Accostage automatique à {hud.autoDocking.portName}...</span>
+                  <span className="font-mono-tabular text-emerald-300 shrink-0">
+                    {Math.round(hud.autoDocking.progress * 100)}%
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400 transition-all"
+                    style={{ width: `${Math.round(hud.autoDocking.progress * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {loadingState?.active && (
+              <div className="w-full max-w-xs rounded-xl border border-amber-400/60 bg-[#091e2e]/95 px-3 py-2 text-[11px] text-amber-100 shadow-lg">
+                <div className="flex items-center justify-between gap-2 font-semibold mb-1">
+                  <span className="truncate">{loadingState.message}</span>
+                  <span className="font-mono-tabular text-amber-300 shrink-0">
+                    {Math.round(loadingState.progress * 100)}%
+                  </span>
+                </div>
+                <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-amber-400 transition-all"
+                    style={{ width: `${Math.round(loadingState.progress * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             {hud.guidance.warningText && (
               <div className="rounded-lg border border-amber-400/55 bg-[#231706]/95 px-2.5 py-1 text-[11px] font-semibold text-amber-200 flex items-center gap-1.5 shadow-md text-center">
                 <ShieldAlert className="w-3.5 h-3.5 text-amber-300 shrink-0" />
@@ -349,12 +405,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {hud.docking?.inHarborZone && (
               <div
                 className={`rounded-xl border px-3 py-1 text-[11px] font-semibold shadow-lg text-center ${
-                  hud.docking.tooFast
-                    ? 'border-amber-400/70 bg-[#271804]/95 text-amber-200'
-                    : 'border-emerald-400/60 bg-[#05241c]/95 text-emerald-200'
+                  dockBlocked
+                    ? 'border-rose-400/75 bg-rose-950/95 text-rose-100'
+                    : hud.docking.tooFast
+                      ? 'border-amber-400/70 bg-[#271804]/95 text-amber-200'
+                      : 'border-emerald-400/60 bg-[#05241c]/95 text-emerald-200'
                 }`}
               >
-                {hud.docking.instruction}
+                {dockBlocked ? hud.docking.dockingBlockedReason || hud.docking.instruction : hud.docking.instruction}
               </div>
             )}
 
@@ -423,7 +481,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 type="button"
                 onClick={() => onOpenHub('carte')}
                 aria-label="Carte maritime"
-                title="Carte maritime & Itinéraire"
+                title="Carte maritime & 32 localités"
                 className="h-8 sm:h-9 px-2 rounded-lg border border-teal-400/40 bg-[#062228]/92 hover:bg-[#0a363f] text-teal-100 flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
               >
                 <MapIcon className="w-3.5 h-3.5 text-teal-300" />
@@ -527,7 +585,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
         </div>
 
-        {/* Mobile/Portrait Row 2: Clean Vertical Stack (Zero Overlap!) */}
+        {/* Mobile/Portrait Row 2: Clean Vertical Stack */}
         <div className="flex md:hidden flex-col items-center gap-1.5 pointer-events-none">
           <button
             type="button"
@@ -548,15 +606,44 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </span>
           </button>
 
+          {hud.autoDocking?.active && (
+            <div
+              data-testid="hud-autodocking-banner-mobile"
+              className="w-[90vw] max-w-xs rounded-xl border border-emerald-400/70 bg-[#05251e]/95 px-3 py-1.5 text-[11px] text-emerald-100 shadow-lg"
+            >
+              <div className="flex items-center justify-between gap-2 font-semibold mb-1">
+                <span className="truncate">Accostage automatique à {hud.autoDocking.portName}...</span>
+                <span className="font-mono-tabular text-emerald-300">{Math.round(hud.autoDocking.progress * 100)}%</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                <div className="h-full bg-emerald-400" style={{ width: `${Math.round(hud.autoDocking.progress * 100)}%` }} />
+              </div>
+            </div>
+          )}
+
+          {loadingState?.active && (
+            <div className="w-[90vw] max-w-xs rounded-xl border border-amber-400/60 bg-[#091e2e]/95 px-3 py-1.5 text-[11px] text-amber-100 shadow-lg">
+              <div className="flex items-center justify-between gap-2 font-semibold mb-1">
+                <span className="truncate">{loadingState.message}</span>
+                <span className="font-mono-tabular text-amber-300">{Math.round(loadingState.progress * 100)}%</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                <div className="h-full bg-amber-400" style={{ width: `${Math.round(loadingState.progress * 100)}%` }} />
+              </div>
+            </div>
+          )}
+
           {hud.docking?.inHarborZone && (
             <div
               className={`rounded-xl border px-3 py-1 text-[11px] font-semibold shadow-lg text-center max-w-[92vw] ${
-                hud.docking.tooFast
-                  ? 'border-amber-400/70 bg-[#271804]/95 text-amber-200'
-                  : 'border-emerald-400/60 bg-[#05241c]/95 text-emerald-200'
+                dockBlocked
+                  ? 'border-rose-400/75 bg-rose-950/95 text-rose-100'
+                  : hud.docking.tooFast
+                    ? 'border-amber-400/70 bg-[#271804]/95 text-amber-200'
+                    : 'border-emerald-400/60 bg-[#05241c]/95 text-emerald-200'
               }`}
             >
-              {hud.docking.instruction}
+              {dockBlocked ? hud.docking.dockingBlockedReason || hud.docking.instruction : hud.docking.instruction}
             </div>
           )}
 
@@ -629,12 +716,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       </div>
 
-      {/* Contextual Action Prompts (positioned safely above mobile controls on portrait phones, and directly above bottom dock on landscape/desktop) */}
+      {/* Contextual Action Prompts */}
       {(hud.canDockPort || nearVhfDistress || hud.activeFishingZone || nearbyRescueMission || hud.nearbyCaptain) && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 pointer-events-auto z-20 max-w-[92vw] ${
             viewportInfo.portraitPhone && showTouchPad
-              ? 'bottom-[256px]'
+              ? 'bottom-[205px]'
               : viewportInfo.compactHeight
                 ? 'bottom-14'
                 : dockCollapsed
@@ -647,17 +734,21 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               type="button"
               onClick={() => onOpenPort(hud.canDockPort!.id)}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-xs sm:text-sm shadow-xl transition-colors whitespace-nowrap cursor-pointer ${
-                hud.docking?.tooFast && hud.speedKnots > 6.8
-                  ? 'bg-amber-700 hover:bg-amber-600 text-amber-100'
-                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                dockBlocked
+                  ? 'bg-rose-700 hover:bg-rose-600 text-rose-100'
+                  : hud.docking?.tooFast && hud.speedKnots > 6.8
+                    ? 'bg-amber-700 hover:bg-amber-600 text-amber-100'
+                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
               }`}
             >
               <Anchor className="w-4 h-4" />
-              {activeDistress?.phase === 'player-towing'
-                ? `Mettre en sûreté à ${hud.canDockPort.name} [E]`
-                : hud.docking?.tooFast && hud.speedKnots > 6.8
-                  ? `Ralentir (${Math.round(hud.speedKnots)} nds) pour accoster`
-                  : `Accoster à ${hud.canDockPort.name} [E]`}
+              {dockBlocked
+                ? `Accès bloqué (${hud.canDockPort.name} · Cat. ${hud.canDockPort.portCategory})`
+                : activeDistress?.phase === 'player-towing'
+                  ? `Mettre en sûreté à ${hud.canDockPort.name}`
+                  : hud.docking?.tooFast && hud.speedKnots > 6.8
+                    ? `Ralentir (${Math.round(hud.speedKnots)} nds) pour accoster`
+                    : `Accoster à ${hud.canDockPort.name}`}
             </button>
           )}
 
@@ -718,8 +809,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         />
       )}
 
-      {/* Collapsible Unified Bottom Control Dock */}
-      <div className="fixed bottom-1.5 sm:bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-auto max-w-[96vw]">
+      {/* Collapsible Unified Bottom Control Dock (hidden on narrow mobile when MobileControls already provides Cam/Carte/Pause) */}
+      <div
+        className={`${showTouchPad ? 'hidden md:flex' : 'flex'} fixed bottom-1.5 sm:bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex-col items-center pointer-events-auto max-w-[96vw]`}
+      >
         <button
           type="button"
           onClick={() => setDockCollapsed((c) => !c)}
@@ -761,7 +854,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </label>
             )}
 
-            {/* 3 Camera Modes: 3e Pers. / À Bord / Vue aérienne + Recenter [R] */}
+            {/* 3 Camera Modes */}
             <div className="flex items-center gap-1 rounded-lg bg-[#092338] p-0.5 border border-slate-700/60">
               <Camera className="w-3.5 h-3.5 text-sky-300 mx-1" />
               {(

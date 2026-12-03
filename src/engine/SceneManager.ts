@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { AudioManager } from '../audio/AudioManager';
 import { buildBoat3D, BoatMeshHandle, updateBoatVisuals } from '../boats/Boat3D';
+import { syncBoatCargoVisuals } from '../boats/CargoVisualSystem';
 import { getBoatById } from '../data/boatsData';
+import { getTotalCargoVolumeM3, getTotalCargoWeightKg } from '../economy/cargoManager';
 import { EXPLORATION_ZONES, FISHING_ZONES, LOCALITIES } from '../data/worldData';
 import { createInitialNpcFleet, stepNpcNavigation } from '../ai/npcNavigation';
 import { KNOTS_TO_UNITS_PER_SEC, PhysicsInput, sampleOceanHeight, stepBoatPhysics } from '../physics/boatPhysics';
@@ -12,15 +14,19 @@ import { PortEnvironment } from '../ports/PortEnvironment';
 import { LightingSystem } from './LightingSystem';
 import { CameraController } from './CameraController';
 import { computeMissionGuidance, evaluateDockingApproach } from '../navigation/maritimeRouting';
+import { evaluateAutoDockingTrigger } from '../ports/autoDockingManager';
 import {
   ActiveIncident,
+  AutoDockingProgress,
   BoatCustomization,
   CameraMode,
   CaptainRole,
+  CargoItem,
   DistressEvent,
   DockingEvaluation,
   GameScreenState,
   GraphicsQuality,
+  LoadingProcessState,
   Locality,
   Mission,
   MissionGuidance,
@@ -82,6 +88,7 @@ export interface HudTelemetrySnapshot {
   projectedLabels: ProjectedLabel[];
   guidance: MissionGuidance;
   docking: DockingEvaluation | null;
+  autoDocking: AutoDockingProgress | null;
   selectedTargetPortId: string | null;
 }
 
@@ -91,6 +98,7 @@ export interface SceneCallbacks {
   onNpcDockedPort: (npc: NpcBoatState, portId: string) => void;
   onZoneDiscovered: (zoneId: string) => void;
   onHullDestroyed: () => void;
+  onAutoDockCompleted?: (portId: string) => void;
   onPlayerNpcCollision?: (npc: NpcBoatState) => void;
   onNpcArrivedRescueTarget?: (rescuer: NpcBoatState) => void;
   onNpcCompletedTowPort?: (rescuer: NpcBoatState, portId: string) => void;
@@ -141,7 +149,10 @@ export class SceneManager {
   private hudEmitAccum = 0;
   private callbacks: SceneCallbacks;
   private activeCustomization?: BoatCustomization;
+  private currentCargoItems: CargoItem[] = [];
   private currentCargoWeightKg = 0;
+  private currentCargoVolumeM3 = 0;
+  private cargoVisualVisibleRatio = 1;
   private pendingDistanceNm = 0;
   private activeIncident: ActiveIncident | null = null;
   private playerTowingNpcId: string | null = null;
@@ -151,6 +162,20 @@ export class SceneManager {
   private activeMissions: Mission[] = [];
   private activeDistressEvent: DistressEvent | null = null;
   private selectedTargetPortId: string | null = null;
+  private autoDockTargetPortIds: string[] = [];
+  private autoDockCooldownPortId: string | null = null;
+  private autoDockState: {
+    port: Locality;
+    startX: number;
+    startZ: number;
+    startHeading: number;
+    startSpeedKnots: number;
+    berthX: number;
+    berthZ: number;
+    berthHeading: number;
+    progress: number;
+    durationSec: number;
+  } | null = null;
   private beginnerAssist = false;
   private lastAssistTargetAngle: number | null = null;
   private routeBuoyPool: THREE.Mesh[] = [];
@@ -213,7 +238,7 @@ export class SceneManager {
       pmrem.dispose();
     }
 
-    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.3, 1400);
+    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.3, 2200);
     this.cameraController = new CameraController(this.renderer.domElement);
     this.audio = new AudioManager();
 
@@ -267,6 +292,7 @@ export class SceneManager {
       pitch: 0,
       roll: 0,
       heave: 0,
+      draftSink: 0,
       isGrounded: false,
     };
 
@@ -357,6 +383,28 @@ export class SceneManager {
     this.currentCargoWeightKg = weightKg;
   }
 
+  public setCargoState(cargo: CargoItem[], visibleRatio = 1): void {
+    this.currentCargoItems = cargo;
+    this.currentCargoWeightKg = getTotalCargoWeightKg(cargo);
+    this.currentCargoVolumeM3 = getTotalCargoVolumeM3(cargo);
+    this.cargoVisualVisibleRatio = visibleRatio;
+    if (this.playerMesh) {
+      syncBoatCargoVisuals(this.playerMesh, this.currentCargoItems, this.cargoVisualVisibleRatio);
+    }
+  }
+
+  public setLoadingActivity(loading: LoadingProcessState | null): void {
+    this.ports.setLoadingActivity(loading);
+    if (loading && loading.active) {
+      this.cargoVisualVisibleRatio = loading.mode === 'loading' ? loading.progress : 1 - loading.progress;
+    } else {
+      this.cargoVisualVisibleRatio = 1;
+    }
+    if (this.playerMesh) {
+      syncBoatCargoVisuals(this.playerMesh, this.currentCargoItems, this.cargoVisualVisibleRatio);
+    }
+  }
+
   public setCameraMode(mode: CameraMode): void {
     this.cameraController.setMode(mode);
   }
@@ -380,12 +428,21 @@ export class SceneManager {
     missions: Mission[],
     distress: DistressEvent | null,
     targetPortId: string | null,
-    beginnerAssist: boolean
+    beginnerAssist: boolean,
+    autoDockTargetPortIds?: string[]
   ): void {
     this.activeMissions = missions;
     this.activeDistressEvent = distress;
     this.selectedTargetPortId = targetPortId;
     this.beginnerAssist = beginnerAssist;
+    if (autoDockTargetPortIds) {
+      this.autoDockTargetPortIds = autoDockTargetPortIds;
+    }
+  }
+
+  public setAutoDockCooldownPort(portId: string | null): void {
+    this.autoDockCooldownPortId = portId;
+    this.autoDockState = null;
   }
 
   public setTimeOfDay(hours: number): void {
@@ -409,6 +466,7 @@ export class SceneManager {
     const enableShadows = !this.isSoftwareGl && this.quality !== 'bas';
     this.playerMesh = buildBoat3D(spec, customization, enableShadows);
     this.scene.add(this.playerMesh.root);
+    syncBoatCargoVisuals(this.playerMesh, this.currentCargoItems, this.cargoVisualVisibleRatio);
 
     this.playerBoatState.boatId = spec.id;
     this.playerBoatState.fuel = Math.min(spec.maxFuel, this.playerBoatState.fuel || spec.maxFuel);
@@ -429,11 +487,14 @@ export class SceneManager {
     if (!port) return;
     const outX = Math.sin(port.harborAngle) * 16;
     const outZ = -Math.cos(port.harborAngle) * 16;
+    this.autoDockState = null;
+    this.autoDockCooldownPortId = portId;
     this.playerBoatState.x = port.x + outX;
     this.playerBoatState.z = port.z + outZ;
     this.playerBoatState.vx = 0;
     this.playerBoatState.vz = 0;
     this.playerBoatState.throttle = 0;
+    this.playerBoatState.speedKnots = 0;
     this.playerBoatState.heading = port.harborAngle;
     this.cameraController.snapToGameplay(this.camera, {
       x: this.playerBoatState.x,
@@ -622,6 +683,7 @@ export class SceneManager {
       sailSheetDelta: Math.max(-1, Math.min(1, sailSheetDelta)),
       brake,
       cargoWeightKg: this.currentCargoWeightKg,
+      cargoVolumeM3: this.currentCargoVolumeM3,
       towingDragFactor: this.playerTowingNpcId ? 0.28 : 0,
       engineDisabled: this.activeIncident?.engineDisabled,
       steeringDamaged: this.activeIncident?.steeringDamaged,
@@ -703,23 +765,113 @@ export class SceneManager {
     const spec = getBoatById(this.playerBoatState.boatId);
     if (!isPaused) {
       if (this.screenState === 'playing') {
-        const prevX = this.playerBoatState.x;
-        const prevZ = this.playerBoatState.z;
-        const input = this.gatherInput();
-        this.playerBoatState = stepBoatPhysics(
-          this.playerBoatState,
-          spec,
-          this.weatherState,
-          input,
-          dt,
-          this.elapsedSec
-        );
-        const stepDist = Math.hypot(this.playerBoatState.x - prevX, this.playerBoatState.z - prevZ);
-        if (stepDist > 0.002) {
-          this.pendingDistanceNm += stepDist * 0.025;
-        }
-        if (this.playerBoatState.hull <= 0) {
-          this.callbacks.onHullDestroyed();
+        if (this.autoDockState) {
+          // Smooth automatic quay deceleration & mooring alignment glide (real-time bounded so low-FPS devices finish cleanly)
+          const animDt = Math.min(Math.max(rawDt, 0.001), 0.25);
+          this.autoDockState.progress = Math.min(
+            1,
+            this.autoDockState.progress + animDt / this.autoDockState.durationSec
+          );
+          const t = this.autoDockState.progress;
+          const ease = 1 - Math.pow(1 - t, 3);
+          const st = this.autoDockState;
+          this.playerBoatState.x = st.startX + (st.berthX - st.startX) * ease;
+          this.playerBoatState.z = st.startZ + (st.berthZ - st.startZ) * ease;
+          const headingDiff =
+            (((st.berthHeading - st.startHeading + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+          this.playerBoatState.heading = st.startHeading + headingDiff * ease;
+          this.playerBoatState.speedKnots = Math.max(0, st.startSpeedKnots * (1 - ease));
+          this.playerBoatState.throttle = 0;
+          this.playerBoatState.vx = 0;
+          this.playerBoatState.vz = 0;
+          this.playerBoatState.angularVelocity = 0;
+          this.playerBoatState.heave = sampleOceanHeight(
+            this.playerBoatState.x,
+            this.playerBoatState.z,
+            this.elapsedSec,
+            this.weatherState.waveHeight
+          );
+          this.playerBoatState.pitch *= Math.exp(-5 * dt);
+          this.playerBoatState.roll *= Math.exp(-5 * dt);
+
+          if (t >= 1) {
+            const completedPortId = st.port.id;
+            this.autoDockCooldownPortId = completedPortId;
+            this.autoDockState = null;
+            this.clearInputs();
+            this.callbacks.onAutoDockCompleted?.(completedPortId);
+          }
+        } else {
+          const prevX = this.playerBoatState.x;
+          const prevZ = this.playerBoatState.z;
+          const input = this.gatherInput();
+          this.playerBoatState = stepBoatPhysics(
+            this.playerBoatState,
+            spec,
+            this.weatherState,
+            input,
+            dt,
+            this.elapsedSec
+          );
+          const stepDist = Math.hypot(this.playerBoatState.x - prevX, this.playerBoatState.z - prevZ);
+          if (stepDist > 0.002) {
+            this.pendingDistanceNm += stepDist * 0.025;
+          }
+          if (this.playerBoatState.hull <= 0) {
+            this.callbacks.onHullDestroyed();
+          } else {
+            // Clear departure cooldown once boat sails out of harbor zone
+            if (this.autoDockCooldownPortId) {
+              const cdPort = LOCALITIES.find((l) => l.id === this.autoDockCooldownPortId);
+              if (
+                !cdPort ||
+                Math.hypot(cdPort.x - this.playerBoatState.x, cdPort.z - this.playerBoatState.z) >
+                  cdPort.dockRadius + 18
+              ) {
+                this.autoDockCooldownPortId = null;
+              }
+            }
+
+            // Evaluate automatic arrival docking for active destination ports
+            let nearestArrivalPort: Locality | null = null;
+            let nearestArrivalDist = Infinity;
+            for (const p of LOCALITIES) {
+              const d = Math.hypot(p.x - this.playerBoatState.x, p.z - this.playerBoatState.z);
+              if (d < nearestArrivalDist) {
+                nearestArrivalDist = d;
+                nearestArrivalPort = p;
+              }
+            }
+            const trigger = evaluateAutoDockingTrigger({
+              playerX: this.playerBoatState.x,
+              playerZ: this.playerBoatState.z,
+              vx: this.playerBoatState.vx,
+              vz: this.playerBoatState.vz,
+              headingRad: this.playerBoatState.heading,
+              speedKnots: this.playerBoatState.speedKnots,
+              port: nearestArrivalPort,
+              boat: spec,
+              targetPortIds: this.autoDockTargetPortIds,
+              isEmergencyTow: this.activeDistressEvent?.phase === 'player-towing',
+              cooldownPortId: this.autoDockCooldownPortId,
+            });
+            if (trigger.shouldTrigger && nearestArrivalPort) {
+              this.autoDockState = {
+                port: nearestArrivalPort,
+                startX: this.playerBoatState.x,
+                startZ: this.playerBoatState.z,
+                startHeading: this.playerBoatState.heading,
+                startSpeedKnots: this.playerBoatState.speedKnots,
+                berthX: trigger.berthX,
+                berthZ: trigger.berthZ,
+                berthHeading: trigger.berthHeading,
+                progress: 0,
+                durationSec: 1.45,
+              };
+              this.clearInputs();
+              this.audio.playPortBell();
+            }
+          }
         }
       } else {
         // Gentle idle bob on title screen
@@ -964,7 +1116,8 @@ export class SceneManager {
       pz,
       this.playerBoatState.speedKnots,
       this.playerBoatState.heading,
-      nearestPort
+      nearestPort,
+      spec
     );
 
     const guidance = computeMissionGuidance({
@@ -1050,6 +1203,14 @@ export class SceneManager {
       projectedLabels: projectedLabels.slice(0, 8),
       guidance,
       docking,
+      autoDocking: this.autoDockState
+        ? {
+            active: true,
+            portId: this.autoDockState.port.id,
+            portName: this.autoDockState.port.name,
+            progress: this.autoDockState.progress,
+          }
+        : null,
       selectedTargetPortId: this.selectedTargetPortId,
     });
   }

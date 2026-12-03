@@ -1,9 +1,15 @@
 import React, { useRef } from 'react';
-import { Award, BookOpen, Download, RotateCcw, Shield, Upload, Users, X } from 'lucide-react';
-import { getBoatById } from '../data/boatsData';
-import { CAPTAIN_DISTINCTIONS, CAREER_MEDALS, CAREER_RANKS, getRankForRep } from '../data/economyData';
-import { LOCALITIES } from '../data/worldData';
+import { Award, BookOpen, Download, RotateCcw, Shield, TrendingUp, Upload, Users, X } from 'lucide-react';
+import { BOATS_CATALOG, getBoatById } from '../data/boatsData';
+import { CAPTAIN_DISTINCTIONS, CAREER_MEDALS } from '../data/economyData';
+import { GRANDE_TERRE_LOCALITIES, TORTUGA_LOCALITIES } from '../data/worldData';
+import {
+  getCareerLevelForXp,
+  getCareerXpProgressPct,
+  getNextCareerLevelDef,
+} from '../difficulty/careerProgression';
 import { getCaptainDifficultyTier, getDifficultyProfile } from '../difficulty/difficultySystem';
+import { getFinancialSummary } from '../economy/maritimeEconomy';
 import { PlayerCareerState } from '../types/game';
 
 interface PassportModalProps {
@@ -24,8 +30,11 @@ export const PassportModal: React.FC<PassportModalProps> = ({
   onUpdateCaptainName,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
-  const rank = getRankForRep(career.reputation);
-  const nextRank = CAREER_RANKS.find((r) => r.level === rank.level + 1);
+  const xp = career.xp ?? 0;
+  const levelDef = getCareerLevelForXp(xp);
+  const nextLevel = getNextCareerLevelDef(levelDef.level);
+  const xpPct = getCareerXpProgressPct(xp);
+  const fin = getFinancialSummary(career);
   const activeBoat = getBoatById(career.activeBoatId);
   const diffTier = getCaptainDifficultyTier(career);
   const diffProfile = getDifficultyProfile(diffTier);
@@ -40,9 +49,9 @@ export const PassportModal: React.FC<PassportModalProps> = ({
             <div>
               <h2 className="font-display text-xl font-bold text-white">Passeport Maritime &amp; Carrière</h2>
               <div className="text-xs text-slate-400">
-                Rang {rank.level}/7 : <span className="text-amber-300 font-semibold">{rank.title}</span>
-                {nextRank ? ` · Prochain rang à ${nextRank.minRep} Rép.` : ' · Rang maximal atteint'}
-                {' · '}Niveau : <span className="text-teal-300 font-semibold">{diffProfile.label}</span>
+                Niveau {levelDef.level}/15 : <span className="text-amber-300 font-semibold">{levelDef.title}</span>
+                {nextLevel ? ` · Prochain niveau à ${nextLevel.minXp} XP` : ' · Niveau maximal atteint'}
+                {' · '}Régime : <span className="text-teal-300 font-semibold">{diffProfile.label}</span>
               </div>
             </div>
           </div>
@@ -57,6 +66,19 @@ export const PassportModal: React.FC<PassportModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 totinav-scroll space-y-6">
+          {/* XP Progress Bar */}
+          <div className="rounded-xl border border-amber-400/30 bg-[#092134] p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <span className="font-semibold text-amber-300">
+                Expérience professionnelle : {xp.toLocaleString('fr-FR')} XP ({xpPct}%)
+              </span>
+              <span className="text-slate-300">{levelDef.unlocksSummary}</span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div className="h-full bg-amber-400 transition-all" style={{ width: `${xpPct}%` }} />
+            </div>
+          </div>
+
           {/* Captain Identity & Career KPIs */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4">
@@ -86,8 +108,10 @@ export const PassportModal: React.FC<PassportModalProps> = ({
                 <div className="font-mono-tabular text-base font-bold text-amber-300">{career.reputation}</div>
               </div>
               <div>
-                <div className="text-slate-400">Missions</div>
-                <div className="font-mono-tabular text-base font-bold text-emerald-300">{career.completedMissionsCount}</div>
+                <div className="text-slate-400">Missions / Contrats</div>
+                <div className="font-mono-tabular text-base font-bold text-emerald-300">
+                  {career.completedMissionsCount} ({career.completedCommercialOrders || 0})
+                </div>
               </div>
               <div>
                 <div className="text-slate-400">Sauvetages</div>
@@ -97,21 +121,56 @@ export const PassportModal: React.FC<PassportModalProps> = ({
 
             <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4 grid grid-cols-2 gap-2 text-xs">
               <div>
-                <div className="text-slate-400">Ports visités</div>
-                <div className="font-mono-tabular text-base font-bold text-white">{career.visitedPortIds.length} / 12</div>
+                <div className="text-slate-400">Localités visitées</div>
+                <div className="font-mono-tabular text-base font-bold text-white">{career.visitedPortIds.length} / 32</div>
               </div>
               <div>
                 <div className="text-slate-400">Flotte</div>
-                <div className="font-mono-tabular text-base font-bold text-white">{career.ownedBoatIds.length} / 13</div>
+                <div className="font-mono-tabular text-base font-bold text-white">
+                  {career.ownedBoatIds.length} / {BOATS_CATALOG.length}
+                </div>
               </div>
               <div>
                 <div className="text-slate-400">Kits Réparation</div>
                 <div className="font-mono-tabular text-base font-bold text-emerald-300">{career.repairKits ?? 2}</div>
               </div>
               <div>
-                <div className="text-slate-400">Bénéfice net</div>
+                <div className="text-slate-400">Solde net</div>
                 <div className="font-mono-tabular text-base font-bold text-amber-300">
-                  {(career.totalProfitGourdes - career.totalLossGourdes).toLocaleString('fr-FR')}
+                  {(career.totalProfitGourdes - career.totalLossGourdes).toLocaleString('fr-FR')} HTG
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Financial Ledger Summary */}
+          <div className="rounded-xl border border-sky-400/25 bg-[#081f31] p-4 text-xs">
+            <h3 className="text-sm font-semibold text-sky-200 mb-2 flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-emerald-300" />
+              Bilan Financier Maritime
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 font-mono-tabular">
+              <div className="rounded-lg bg-[#0b253a] p-2.5">
+                <div className="text-slate-400 text-[10px]">Revenus</div>
+                <div className="text-emerald-300 font-bold">+{fin.totalIncome.toLocaleString('fr-FR')} HTG</div>
+              </div>
+              <div className="rounded-lg bg-[#0b253a] p-2.5">
+                <div className="text-slate-400 text-[10px]">Carburant</div>
+                <div className="text-rose-300 font-bold">-{fin.fuelExpenses.toLocaleString('fr-FR')} HTG</div>
+              </div>
+              <div className="rounded-lg bg-[#0b253a] p-2.5">
+                <div className="text-slate-400 text-[10px]">Taxes Portuaires</div>
+                <div className="text-rose-300 font-bold">-{fin.portFeeExpenses.toLocaleString('fr-FR')} HTG</div>
+              </div>
+              <div className="rounded-lg bg-[#0b253a] p-2.5">
+                <div className="text-slate-400 text-[10px]">Réparations</div>
+                <div className="text-rose-300 font-bold">-{fin.repairExpenses.toLocaleString('fr-FR')} HTG</div>
+              </div>
+              <div className="rounded-lg bg-[#0b253a] p-2.5">
+                <div className="text-slate-400 text-[10px]">Résultat Journal</div>
+                <div className={`font-bold ${fin.netBalance >= 0 ? 'text-amber-300' : 'text-rose-300'}`}>
+                  {fin.netBalance >= 0 ? '+' : ''}
+                  {fin.netBalance.toLocaleString('fr-FR')} HTG
                 </div>
               </div>
             </div>
@@ -149,7 +208,7 @@ export const PassportModal: React.FC<PassportModalProps> = ({
           <div>
             <h3 className="text-sm font-semibold text-emerald-300 mb-2.5 flex items-center gap-2">
               <Shield className="w-4 h-4" />
-              Distinctions de Capitaine ({earnedDistinctions.length} / 5)
+              Distinctions de Capitaine ({earnedDistinctions.length} / {CAPTAIN_DISTINCTIONS.length})
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {CAPTAIN_DISTINCTIONS.map((d) => {
@@ -175,11 +234,11 @@ export const PassportModal: React.FC<PassportModalProps> = ({
             </div>
           </div>
 
-          {/* 9 Official Medals */}
+          {/* Official Medals */}
           <div>
             <h3 className="text-sm font-semibold text-amber-300 mb-2.5 flex items-center gap-2">
               <Award className="w-4 h-4" />
-              Médailles &amp; Trophées ({career.earnedMedalIds.length} / 9)
+              Médailles &amp; Trophées ({career.earnedMedalIds.length} / {CAREER_MEDALS.length})
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {CAREER_MEDALS.map((m) => {
@@ -205,25 +264,54 @@ export const PassportModal: React.FC<PassportModalProps> = ({
             </div>
           </div>
 
-          {/* Visited Ports Progress */}
-          <div>
-            <h3 className="text-sm font-semibold text-sky-200 mb-2">Tampons des 12 Ports</h3>
-            <div className="flex flex-wrap gap-2 text-xs">
-              {LOCALITIES.map((l) => {
-                const visited = career.visitedPortIds.includes(l.id);
-                return (
-                  <span
-                    key={l.id}
-                    className={`px-2.5 py-1 rounded-md border ${
-                      visited
-                        ? 'border-emerald-400/40 bg-emerald-950/50 text-emerald-200'
-                        : 'border-slate-700 bg-slate-900/50 text-slate-500'
-                    }`}
-                  >
-                    {l.name}
-                  </span>
-                );
-              })}
+          {/* 32 Visited Ports Progress */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold text-sky-200">
+              Tampons des 32 Localités ({career.visitedPortIds.length} / 32)
+            </h3>
+            <div>
+              <div className="text-[11px] text-emerald-300 font-semibold mb-1.5">
+                Île de la Tortue — 20 points (Est → Ouest)
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {TORTUGA_LOCALITIES.map((l) => {
+                  const visited = career.visitedPortIds.includes(l.id);
+                  return (
+                    <span
+                      key={l.id}
+                      className={`px-2 py-0.5 rounded-md border ${
+                        visited
+                          ? 'border-emerald-400/45 bg-emerald-950/50 text-emerald-200'
+                          : 'border-slate-700 bg-slate-900/50 text-slate-500'
+                      }`}
+                    >
+                      {l.name} ({l.portCategory})
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-amber-300 font-semibold mb-1.5">
+                Grande Terre — 12 destinations (Ouest → Est)
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {GRANDE_TERRE_LOCALITIES.map((l) => {
+                  const visited = career.visitedPortIds.includes(l.id);
+                  return (
+                    <span
+                      key={l.id}
+                      className={`px-2 py-0.5 rounded-md border ${
+                        visited
+                          ? 'border-emerald-400/45 bg-emerald-950/50 text-emerald-200'
+                          : 'border-slate-700 bg-slate-900/50 text-slate-500'
+                      }`}
+                    >
+                      {l.name} ({l.portCategory})
+                    </span>
+                  );
+                })}
+              </div>
             </div>
           </div>
 

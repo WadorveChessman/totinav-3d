@@ -81,20 +81,23 @@ export function generatePortMissions(portId: string, career: PlayerCareerState):
       id: `m-urgent-${origin.id}-${destB.id}`,
       title: `Livraison urgente à ${destB.name}`,
       category: 'transport',
-      description: `Acheminez du ravitaillement prioritaire de ${origin.name} vers ${destB.name} avant la fin du délai.`,
+      description: `Chargez 3× ${originIdx % 2 === 0 ? 'Bananes plantains' : 'Poisson frais'} au marché de ${origin.name} et livrez-les à ${destB.name} avant la fin du délai.`,
       originPortId: origin.id,
       targetPortId: destB.id,
+      requiredProductId: originIdx % 2 === 0 ? 'banane' : 'poisson',
+      requiredQuantity: 3,
       isUrgent: true,
       deadlineSec: Math.round(110 + distB * 0.6),
       rewardGourdes: Math.round(1650 + distB * 6.8),
       rewardRep: 35,
       estimatedDurationMin: Math.max(2, Math.round(distB / 40)),
       difficultyLabel: 'Exigeant',
-      identifiedRisks: ['Délai serré', 'Risque d’avarie en cas d’échouement'],
+      identifiedRisks: ['Délai serré', 'Cargaison vérifiée automatiquement à l’arrivée'],
       navigationSteps: [
+        `Chargez 3× ${originIdx % 2 === 0 ? 'Bananes plantains' : 'Poisson frais'} au Marché du port de ${origin.name}.`,
         `Appareillez immédiatement vers la passe de ${origin.name}.`,
         `Maintenez un cap régulier en suivant les bouées du trajet vers ${destB.name}.`,
-        `Freinez à l’approche du quai de ${destB.name} pour valider sans heurt.`,
+        `Entrez face au quai de ${destB.name} : l’accostage et la validation sont automatiques.`,
       ],
       elapsedSec: 0,
       status: 'available',
@@ -175,13 +178,16 @@ export function evaluateEarnedMedals(career: PlayerCareerState): string[] {
   if (hasTortue && hasGrandeTerre) earned.add('medal-premiere-traversee');
 
   if (career.visitedPortIds.length >= 12) earned.add('medal-explorateur-12');
+  if (career.visitedPortIds.length >= LOCALITIES.length) earned.add('medal-explorateur-32');
   if (career.totalProfitGourdes >= 15000) earned.add('medal-commercant');
   if (career.rescuesCount >= 3) earned.add('medal-sauveteur');
   if (career.fishCaughtKg >= 300) earned.add('medal-pecheur');
   if (career.ownedBoatIds.length >= 4) earned.add('medal-armateur');
   if (career.ownedBoatIds.includes('voilier-2') && career.totalDistanceNm >= 15) earned.add('medal-voile-pure');
   if (career.discoveredZoneIds.length >= EXPLORATION_ZONES.length) earned.add('medal-decouvreur');
-  if (career.completedMissionsCount >= 10 && career.reputation >= 550) earned.add('medal-legende');
+  if (career.completedMissionsCount >= 10 && (career.careerLevel >= 8 || career.reputation >= 550)) {
+    earned.add('medal-legende');
+  }
 
   return CAREER_MEDALS.map((m) => m.id).filter((id) => earned.has(id));
 }

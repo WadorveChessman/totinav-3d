@@ -1,5 +1,7 @@
 import { SaveFileV6 } from '../types/game';
 import { getBoatById } from '../data/boatsData';
+import { resolvePortIdAlias } from '../data/worldData';
+import { getCareerLevelForXp } from '../difficulty/careerProgression';
 
 export const SAVE_STORAGE_KEY = 'totinav_666_save';
 export const LEGACY_KEYS = ['totinav_save', 'totinav_v5_save', 'totinav_career'];
@@ -13,9 +15,9 @@ export function createDefaultSave(): SaveFileV6 {
     weatherLevel: 'FAVORABLE',
     graphicsQuality: 'moyen',
     playerPos: {
-      x: -18,
-      z: 36, // Open water just north of Port-de-Paix facing Basse-Terre / Tortuga
-      heading: 0.15,
+      x: 42,
+      z: -52, // Open water right outside Basse-Terre (Île de la Tortue) facing South across the channel
+      heading: Math.PI,
       fuel: 120,
       hull: 120,
     },
@@ -27,11 +29,20 @@ export function createDefaultSave(): SaveFileV6 {
       beginnerAssist: true,
       gourdes: 4200,
       reputation: 40,
+      xp: 0,
+      careerLevel: 1,
       ownedBoatIds: ['kanot-vwal-1', 'chaloupe-1'],
       activeBoatId: 'chaloupe-1',
       boatCustomizations: {},
+      fleetHealth: {
+        'kanot-vwal-1': { hull: 100, fuel: 0, wearPct: 0 },
+        'chaloupe-1': { hull: 120, fuel: 120, wearPct: 0 },
+      },
       cargo: [],
-      visitedPortIds: ['port-de-paix'],
+      commercialOrders: [],
+      completedCommercialOrders: 0,
+      failedCommercialOrders: 0,
+      visitedPortIds: ['basse-terre'],
       discoveredZoneIds: [],
       earnedMedalIds: [],
       earnedDistinctionIds: [],
@@ -52,12 +63,13 @@ export function createDefaultSave(): SaveFileV6 {
       totalLossGourdes: 0,
       hasInsurance: false,
       fishingGearLevel: 1,
+      financialLedger: [],
       logbook: [
         {
           id: 'log-init',
           timestamp: new Date().toISOString(),
           type: 'career',
-          summary: 'Prise de commandement au large de Port-de-Paix — Canal de la Tortue.',
+          summary: 'Prise de commandement à Basse-Terre (Île de la Tortue) — Canal de la Tortue.',
         },
       ],
     },
@@ -71,6 +83,20 @@ export function normalizeSaveV6(raw: SaveFileV6): SaveFileV6 {
     (raw.career.totalDistanceNm ?? 0) > 0.4 ||
     (raw.career.completedMissionsCount ?? 0) > 0 ||
     (raw.career.captainName && raw.career.captainName !== 'Capitaine Tòti');
+
+  const resolvedVisited = Array.isArray(raw.career.visitedPortIds)
+    ? Array.from(new Set(raw.career.visitedPortIds.map(resolvePortIdAlias)))
+    : def.career.visitedPortIds;
+
+  const inferredXp =
+    typeof raw.career.xp === 'number'
+      ? Math.max(0, raw.career.xp)
+      : Math.max(0, Math.round((raw.career.reputation ?? 0) * 6));
+  const computedLevel = getCareerLevelForXp(inferredXp).level;
+  const careerLevel =
+    typeof raw.career.careerLevel === 'number'
+      ? Math.max(computedLevel, Math.min(15, raw.career.careerLevel))
+      : computedLevel;
 
   return {
     ...def,
@@ -86,13 +112,27 @@ export function normalizeSaveV6(raw: SaveFileV6): SaveFileV6 {
           ? raw.career.tutorialCompleted
           : (raw.career.totalDistanceNm ?? 0) > 0.5,
       beginnerAssist: typeof raw.career.beginnerAssist === 'boolean' ? raw.career.beginnerAssist : true,
+      xp: inferredXp,
+      careerLevel,
+      visitedPortIds: resolvedVisited,
+      commercialOrders: Array.isArray(raw.career.commercialOrders) ? raw.career.commercialOrders : [],
+      completedCommercialOrders:
+        typeof raw.career.completedCommercialOrders === 'number' ? raw.career.completedCommercialOrders : 0,
+      failedCommercialOrders:
+        typeof raw.career.failedCommercialOrders === 'number' ? raw.career.failedCommercialOrders : 0,
+      financialLedger: Array.isArray(raw.career.financialLedger) ? raw.career.financialLedger : [],
+      fleetHealth:
+        raw.career.fleetHealth && typeof raw.career.fleetHealth === 'object'
+          ? raw.career.fleetHealth
+          : def.career.fleetHealth,
       earnedDistinctionIds: Array.isArray(raw.career.earnedDistinctionIds) ? raw.career.earnedDistinctionIds : [],
       failedRescuesCount: typeof raw.career.failedRescuesCount === 'number' ? raw.career.failedRescuesCount : 0,
       cleanMissionsStreak: typeof raw.career.cleanMissionsStreak === 'number' ? raw.career.cleanMissionsStreak : 0,
       repairKits: typeof raw.career.repairKits === 'number' ? raw.career.repairKits : 2,
-      captainTrust: raw.career.captainTrust && typeof raw.career.captainTrust === 'object'
-        ? { ...def.career.captainTrust, ...raw.career.captainTrust }
-        : { ...def.career.captainTrust },
+      captainTrust:
+        raw.career.captainTrust && typeof raw.career.captainTrust === 'object'
+          ? { ...def.career.captainTrust, ...raw.career.captainTrust }
+          : { ...def.career.captainTrust },
     },
     activeDistress: raw.activeDistress ?? null,
   };
@@ -135,6 +175,9 @@ export function migrateLegacySave(raw: Record<string, unknown>): {
           ? raw.xp
           : base.career.reputation;
 
+    const xp = typeof raw.xp === 'number' ? Math.max(0, raw.xp) : Math.max(0, Math.round(rep * 6));
+    const careerLevel = getCareerLevelForXp(xp).level;
+
     const boatId = typeof raw.activeBoatId === 'string' ? getBoatById(raw.activeBoatId).id : base.career.activeBoatId;
     const owned = Array.isArray(raw.ownedBoatIds)
       ? raw.ownedBoatIds.filter((x): x is string => typeof x === 'string')
@@ -149,10 +192,12 @@ export function migrateLegacySave(raw: Record<string, unknown>): {
         profileCreated: true,
         gourdes: Math.max(0, money),
         reputation: Math.max(0, rep),
+        xp,
+        careerLevel,
         activeBoatId: boatId,
         ownedBoatIds: owned.length > 0 ? owned : ['kanot-vwal-1'],
         visitedPortIds: Array.isArray(raw.visitedPortIds)
-          ? raw.visitedPortIds.filter((x): x is string => typeof x === 'string')
+          ? Array.from(new Set(raw.visitedPortIds.filter((x): x is string => typeof x === 'string').map(resolvePortIdAlias)))
           : base.career.visitedPortIds,
         logbook: [
           {
@@ -189,7 +234,6 @@ export function loadSaveFromStorage(storage: Pick<Storage, 'getItem' | 'setItem'
       }
     }
 
-    // Check legacy keys and migrate non-destructively (keep original + backup)
     for (const legacyKey of LEGACY_KEYS) {
       const rawLegacy = storage.getItem(legacyKey);
       if (rawLegacy) {

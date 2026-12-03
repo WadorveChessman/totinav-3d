@@ -1,22 +1,43 @@
 import React, { useMemo, useState } from 'react';
 import {
   Anchor,
+  Briefcase,
+  CheckCircle2,
   Compass,
   Fuel,
+  Lock,
   Package,
   ShieldCheck,
   Ship,
+  Truck,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
-import { BOATS_CATALOG, getBoatById } from '../data/boatsData';
 import { CAPTAINS_ROSTER } from '../captains/captainsData';
+import { BOATS_CATALOG, getBoatById } from '../data/boatsData';
 import { TRADE_PRODUCTS, getProductById } from '../data/economyData';
-import { LOCALITIES, getLocalityById } from '../data/worldData';
-import { PortMarketStock, getPortProductPrice, getTotalCargoWeightKg } from '../economy/marketSystem';
+import { GRANDE_TERRE_LOCALITIES, TORTUGA_LOCALITIES, getLocalityById } from '../data/worldData';
+import { getCargoFillRatios } from '../economy/cargoManager';
+import { getFinancialSummary } from '../economy/maritimeEconomy';
+import { PortMarketStock, getPortProductPrice } from '../economy/marketSystem';
+import { getBoatUnlockStatuses, getVesselHealth } from '../boats/boatFleetManager';
+import {
+  generateCommercialOrders,
+  getDeliverableStopsAtPort,
+  validateOrderAcceptance,
+} from '../missions/commercialMissionManager';
 import { generatePortMissions } from '../missions/missionManager';
-import { BoatCustomization, Locality, Mission, PlayerCareerState } from '../types/game';
+import { canVesselDockAtPort, getPortCategoryLabel } from '../ports/dockingManager';
+import {
+  BoatCustomization,
+  CommercialOrder,
+  LoadingProcessState,
+  Locality,
+  Mission,
+  PlayerCareerState,
+  ProductCatalogGroup,
+} from '../types/game';
 
 interface PortModalProps {
   port: Locality;
@@ -24,7 +45,10 @@ interface PortModalProps {
   marketStock: PortMarketStock;
   hull: number;
   fuel: number;
+  loadingState: LoadingProcessState | null;
   onClose: () => void;
+  onAcceptCommercialOrder: (order: CommercialOrder) => void;
+  onDeliverCommercialStop: (orderId: string, stopId: string) => void;
   onBuyCargo: (productId: string, qty: number) => void;
   onSellCargo: (productId: string, qty: number) => void;
   onAcceptMission: (mission: Mission) => void;
@@ -39,10 +63,19 @@ interface PortModalProps {
   onSailToPortRoute: (portId: string) => void;
 }
 
-type PortTab = 'marche' | 'missions' | 'chantier' | 'capitaines';
+type PortTab = 'commandes' | 'marche' | 'chantier' | 'capitaines' | 'missions';
 
 const HULL_COLORS = ['#0284c7', '#dc2626', '#0f766e', '#1e3a8a', '#d97706', '#111827', '#f8fafc', '#7c2d12'];
 const TRIM_COLORS = ['#facc15', '#ffffff', '#22d3ee', '#fb923c', '#f43f5e', '#a3e635'];
+
+const PRODUCT_GROUPS: Array<{ id: 'tous' | ProductCatalogGroup; label: string }> = [
+  { id: 'tous', label: 'Tous' },
+  { id: 'Alimentaires', label: 'Alimentaires' },
+  { id: 'Cosmétiques', label: 'Cosmétiques' },
+  { id: 'Matériaux', label: 'Matériaux' },
+  { id: 'Commerciaux', label: 'Commerciaux' },
+  { id: 'Agricoles', label: 'Agricoles' },
+];
 
 export const PortModal: React.FC<PortModalProps> = ({
   port,
@@ -50,7 +83,10 @@ export const PortModal: React.FC<PortModalProps> = ({
   marketStock,
   hull,
   fuel,
+  loadingState,
   onClose,
+  onAcceptCommercialOrder,
+  onDeliverCommercialStop,
   onBuyCargo,
   onSellCargo,
   onAcceptMission,
@@ -64,12 +100,32 @@ export const PortModal: React.FC<PortModalProps> = ({
   onUpgradeFishingGear,
   onSailToPortRoute,
 }) => {
-  const [tab, setTab] = useState<PortTab>('marche');
+  const [tab, setTab] = useState<PortTab>('commandes');
+  const [catalogFilter, setCatalogFilter] = useState<'tous' | ProductCatalogGroup>('tous');
   const activeBoat = getBoatById(career.activeBoatId);
-  const cargoWeight = getTotalCargoWeightKg(career.cargo);
+  const cargoFill = getCargoFillRatios(career.cargo, activeBoat);
+  const fin = getFinancialSummary(career);
+
+  const commercialOrders = useMemo(
+    () => generateCommercialOrders(port.id, career, activeBoat),
+    [port.id, career, activeBoat]
+  );
+  const deliverableStops = useMemo(
+    () => getDeliverableStopsAtPort(career, port.id),
+    [career, port.id]
+  );
   const availableMissions = useMemo(() => generatePortMissions(port.id, career), [port.id, career]);
   const deliverableMissions = career.activeMissions.filter(
     (m) => m.category === 'transport' && m.targetPortId === port.id
+  );
+  const boatStatuses = useMemo(() => getBoatUnlockStatuses(career), [career]);
+
+  const filteredProducts = useMemo(
+    () =>
+      catalogFilter === 'tous'
+        ? TRADE_PRODUCTS
+        : TRADE_PRODUCTS.filter((p) => p.catalogGroup === catalogFilter),
+    [catalogFilter]
   );
 
   const getMissionMeta = (m: Mission) => {
@@ -101,7 +157,7 @@ export const PortModal: React.FC<PortModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 border-b border-slate-700/70 bg-[#051422]">
           <div>
             <div className="text-xs text-amber-300 font-medium">
-              {port.island} · {port.specialty}
+              {port.island} · {getPortCategoryLabel(port.portCategory)} · {port.specialty}
             </div>
             <h2 className="font-display text-2xl font-bold text-white flex items-center gap-2">
               <Anchor className="w-5 h-5 text-sky-400" />
@@ -112,7 +168,9 @@ export const PortModal: React.FC<PortModalProps> = ({
 
           <div className="flex items-center gap-4">
             <div className="text-right">
-              <div className="text-[11px] text-slate-400">Trésorerie</div>
+              <div className="text-[11px] text-slate-400">
+                Trésorerie · Niveau {career.careerLevel || 1}/15
+              </div>
               <div className="font-mono-tabular text-lg font-bold text-amber-300">
                 {career.gourdes.toLocaleString('fr-FR')} HTG
               </div>
@@ -129,14 +187,53 @@ export const PortModal: React.FC<PortModalProps> = ({
           </div>
         </div>
 
+        {/* Loading / Unloading Animated Quay Progress Banner */}
+        {loadingState?.active && (
+          <div className="px-5 py-2.5 bg-[#0a2738] border-b border-amber-400/50 text-xs">
+            <div className="flex items-center justify-between gap-2 text-amber-200 font-semibold mb-1">
+              <span className="flex items-center gap-2">
+                <Truck className="w-4 h-4 text-amber-300" />
+                {loadingState.message}
+              </span>
+              <span className="font-mono-tabular">
+                {loadingState.completedItems}/{loadingState.totalItems} unités ·{' '}
+                {Math.round(loadingState.progress * 100)}%
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-amber-400 transition-all"
+                style={{ width: `${Math.round(loadingState.progress * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Deliverable Classic Missions Banner */}
+        {deliverableMissions.length > 0 && (
+          <div className="px-5 py-2.5 bg-emerald-950/70 border-b border-emerald-500/40 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs sm:text-sm text-emerald-100">
+              Mission prête : <strong>{deliverableMissions[0].title}</strong> (+{deliverableMissions[0].rewardGourdes} HTG)
+            </div>
+            <button
+              type="button"
+              onClick={() => onCompletePortMission(deliverableMissions[0])}
+              className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold cursor-pointer"
+            >
+              Valider la livraison
+            </button>
+          </div>
+        )}
+
         {/* Navigation Tabs */}
         <div className="flex items-center gap-1 px-5 py-2.5 bg-[#081f33] border-b border-slate-700/60 overflow-x-auto">
           {(
             [
-              { id: 'marche', label: 'Marché (15 produits)', icon: Package },
+              { id: 'commandes', label: `Commandes (${commercialOrders.length})`, icon: Briefcase },
+              { id: 'marche', label: `Marché (${TRADE_PRODUCTS.length} prod.)`, icon: Package },
+              { id: 'chantier', label: `Chantier (${BOATS_CATALOG.length} bateaux)`, icon: Ship },
+              { id: 'capitaines', label: '32 Ports & Finances', icon: Users },
               { id: 'missions', label: `Missions (${availableMissions.length})`, icon: Compass },
-              { id: 'chantier', label: 'Chantier & 13 Bateaux', icon: Ship },
-              { id: 'capitaines', label: 'Capitaines & 12 Ports', icon: Users },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -145,7 +242,7 @@ export const PortModal: React.FC<PortModalProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   tab === item.id
                     ? 'bg-sky-500 text-slate-950 font-semibold'
                     : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
@@ -158,128 +255,315 @@ export const PortModal: React.FC<PortModalProps> = ({
           })}
         </div>
 
-        {/* Deliverable Missions Banner */}
-        {deliverableMissions.length > 0 && (
-          <div className="px-5 py-2.5 bg-emerald-950/70 border-b border-emerald-500/40 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs sm:text-sm text-emerald-100">
-              Livraison prête : <strong>{deliverableMissions[0].title}</strong> (+{deliverableMissions[0].rewardGourdes} HTG)
-            </div>
-            <button
-              type="button"
-              onClick={() => onCompletePortMission(deliverableMissions[0])}
-              className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold cursor-pointer"
-            >
-              Valider la livraison
-            </button>
-          </div>
-        )}
-
         {/* Body Content */}
         <div className="flex-1 overflow-y-auto p-5 totinav-scroll space-y-5">
-          {tab === 'marche' && (
-            <div className="space-y-4">
-              {/* Cargo Hold & Port Services Strip */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-3.5">
-                  <div className="text-xs text-slate-400">Cale du navire ({activeBoat.creoleName})</div>
-                  <div className="mt-1 font-mono-tabular text-base font-semibold text-white">
-                    {cargoWeight} / {activeBoat.cargoCapacityKg} kg
+          {/* Shared Hold & Quay Services Strip on Commandes & Marché */}
+          {(tab === 'commandes' || tab === 'marche') && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-3.5 space-y-2">
+                <div className="text-xs text-slate-400">
+                  Cale ({activeBoat.name} · <span className="uppercase text-sky-300">{activeBoat.sizeClass}</span>)
+                </div>
+                <div>
+                  <div className="flex justify-between text-xs font-mono-tabular text-white">
+                    <span>Poids : {cargoFill.weightKg} / {cargoFill.maxWeightKg} kg</span>
+                    <span>{cargoFill.weightPct}%</span>
                   </div>
-                  <div className="mt-1.5 h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                    <div
-                      className="h-full bg-sky-400"
-                      style={{ width: `${Math.min(100, (cargoWeight / activeBoat.cargoCapacityKg) * 100)}%` }}
-                    />
+                  <div className="mt-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                    <div className="h-full bg-sky-400" style={{ width: `${Math.min(100, cargoFill.weightPct)}%` }} />
                   </div>
                 </div>
-
-                <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-3.5 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs text-slate-400">Entretien &amp; Kits Réparation</div>
-                    <div className="text-xs text-slate-200 mt-0.5 font-mono-tabular">
-                      Coque {Math.round(hull)}/{activeBoat.maxHull} · Fuel {Math.round(fuel)}L · Kits : {career.repairKits ?? 2}
-                    </div>
+                <div>
+                  <div className="flex justify-between text-xs font-mono-tabular text-teal-200">
+                    <span>Volume : {cargoFill.volumeM3.toFixed(2)} / {cargoFill.maxVolumeM3} m³</span>
+                    <span>{cargoFill.volumePct}%</span>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {repairCost > 0 && (
-                      <button
-                        type="button"
-                        onClick={onRepairHull}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs text-white cursor-pointer"
-                      >
-                        <Wrench className="w-3.5 h-3.5 text-amber-300" />
-                        Réparer ({repairCost})
-                      </button>
-                    )}
-                    {refuelCost > 0 && (
-                      <button
-                        type="button"
-                        onClick={onRefuel}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 hover:bg-amber-500/30 text-xs text-amber-200 cursor-pointer"
-                      >
-                        <Fuel className="w-3.5 h-3.5" />
-                        Plein ({refuelCost})
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={onBuyRepairKit}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-xs text-white font-medium cursor-pointer"
-                    >
-                      +1 Kit [F] (280)
-                    </button>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-3.5 flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs text-slate-400">Assurance &amp; Matériel Pêche</div>
-                    <div className="text-xs text-slate-200 mt-0.5">
-                      {career.hasInsurance ? 'Assuré (remorquage gratuit)' : 'Sans assurance'} · Filet Niv.{career.fishingGearLevel}
-                    </div>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    {!career.hasInsurance && (
-                      <button
-                        type="button"
-                        onClick={onToggleInsurance}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-500 text-[11px] font-medium text-white cursor-pointer"
-                      >
-                        <ShieldCheck className="w-3 h-3" />
-                        Assurer (900)
-                      </button>
-                    )}
-                    {career.fishingGearLevel < 3 && (
-                      <button
-                        type="button"
-                        onClick={onUpgradeFishingGear}
-                        className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-[11px] font-medium text-white cursor-pointer"
-                      >
-                        Amél. Filet ({career.fishingGearLevel * 1200})
-                      </button>
-                    )}
+                  <div className="mt-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                    <div className="h-full bg-teal-400" style={{ width: `${Math.min(100, cargoFill.volumePct)}%` }} />
                   </div>
                 </div>
               </div>
 
-              {/* 15 Products Table */}
+              <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs text-slate-400">Entretien &amp; Kits Réparation</div>
+                  <div className="text-xs text-slate-200 mt-0.5 font-mono-tabular">
+                    Coque {Math.round(hull)}/{activeBoat.maxHull} · Fuel {Math.round(fuel)}L · Kits : {career.repairKits ?? 2}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {repairCost > 0 && (
+                    <button
+                      type="button"
+                      onClick={onRepairHull}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs text-white cursor-pointer"
+                    >
+                      <Wrench className="w-3.5 h-3.5 text-amber-300" />
+                      Réparer ({repairCost})
+                    </button>
+                  )}
+                  {refuelCost > 0 && (
+                    <button
+                      type="button"
+                      onClick={onRefuel}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/50 hover:bg-amber-500/30 text-xs text-amber-200 cursor-pointer"
+                    >
+                      <Fuel className="w-3.5 h-3.5" />
+                      Plein ({refuelCost})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onBuyRepairKit}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-xs text-white font-medium cursor-pointer"
+                  >
+                    +1 Kit [F] (280)
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-3.5 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs text-slate-400">Assurance &amp; Matériel Pêche</div>
+                  <div className="text-xs text-slate-200 mt-0.5">
+                    {career.hasInsurance ? 'Assuré (remorquage gratuit)' : 'Sans assurance'} · Filet Niv.{career.fishingGearLevel}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1">
+                  {!career.hasInsurance && (
+                    <button
+                      type="button"
+                      onClick={onToggleInsurance}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-500 text-[11px] font-medium text-white cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      Assurer (900)
+                    </button>
+                  )}
+                  {career.fishingGearLevel < 3 && (
+                    <button
+                      type="button"
+                      onClick={onUpgradeFishingGear}
+                      className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-[11px] font-medium text-white cursor-pointer"
+                    >
+                      Amél. Filet ({career.fishingGearLevel * 1200})
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 1: COMMERCIAL ORDERS & MULTI-CLIENT UNLOADING */}
+          {tab === 'commandes' && (
+            <div className="space-y-5">
+              {/* Deliverable Stops at THIS port */}
+              {deliverableStops.length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="text-sm font-semibold text-emerald-300 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4" />
+                    Escales clients à décharger à {port.name} ({deliverableStops.length})
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {deliverableStops.map(({ order, stop }) => (
+                      <div
+                        key={`${order.id}-${stop.stopId}`}
+                        className="rounded-xl border border-emerald-400/55 bg-emerald-950/35 p-4 flex flex-col justify-between gap-3 text-xs"
+                      >
+                        <div>
+                          <div className="text-emerald-300 font-bold uppercase text-[11px]">
+                            Client : {stop.clientName}
+                          </div>
+                          <div className="text-sm font-bold text-white mt-0.5">{order.title}</div>
+                          <div className="mt-1.5 text-slate-200 space-y-0.5">
+                            {stop.items.map((it) => {
+                              const p = getProductById(it.productId);
+                              return (
+                                <div key={it.productId}>
+                                  · {it.quantity} × {p?.name || it.productId} ({p ? Math.round(p.weightKg * it.quantity) : 0} kg)
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-emerald-500/30">
+                          <span className="font-mono-tabular font-bold text-amber-300">
+                            Paiement client : +{stop.payoutGourdes} HTG
+                          </span>
+                          <button
+                            type="button"
+                            disabled={Boolean(loadingState?.active)}
+                            onClick={() => onDeliverCommercialStop(order.id, stop.stopId)}
+                            className="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 text-slate-950 font-bold cursor-pointer"
+                          >
+                            Décharger &amp; Livrer
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* In-Transit Multi-Client Contracts */}
+              {career.commercialOrders && career.commercialOrders.some((o) => o.status === 'in-transit') && (
+                <div className="space-y-2">
+                  <h3 className="text-sm font-semibold text-sky-200">
+                    Contrats en transit à bord
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {career.commercialOrders
+                      .filter((o) => o.status === 'in-transit')
+                      .map((ord) => (
+                        <div
+                          key={ord.id}
+                          className="rounded-xl border border-sky-400/35 bg-[#092134] p-3.5 text-xs space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between font-bold text-white">
+                            <span>{ord.title}</span>
+                            <span className="font-mono-tabular text-amber-300">
+                              +{ord.totalRewardGourdes} HTG · +{ord.rewardXp} XP
+                            </span>
+                          </div>
+                          {ord.stops.map((s) => (
+                            <div key={s.stopId} className="flex items-center justify-between text-[11px] text-slate-300">
+                              <span>
+                                {s.delivered ? '✓' : '→'} {s.clientName} ({s.destinationPortName})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onSailToPortRoute(s.destinationPortId)}
+                                className="text-sky-300 hover:underline cursor-pointer"
+                              >
+                                Cap vers
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Available Commercial Client Orders at Port */}
+              <div>
+                <h3 className="text-sm font-semibold text-amber-300 mb-2">
+                  Commandes commerciales au départ de {port.name}
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {commercialOrders.map((order) => {
+                    const validation = validateOrderAcceptance(order, activeBoat, career);
+                    const estNet =
+                      order.totalRewardGourdes - order.estimatedFuelCost - order.estimatedPortFees;
+                    return (
+                      <div
+                        key={order.id}
+                        className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4 flex flex-col justify-between gap-3 text-xs"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="uppercase font-bold text-sky-300">
+                              {order.isMultiClient ? 'Multi-clients' : 'Direct'} · Niv.{order.requiredLevel}+
+                            </span>
+                            <span className="text-amber-200">{order.riskLabel}</span>
+                          </div>
+                          <h4 className="font-bold text-white text-sm">{order.title}</h4>
+
+                          <div className="space-y-1 rounded-lg bg-[#071828] p-2 text-[11px]">
+                            {order.stops.map((s) => {
+                              const dest = getLocalityById(s.destinationPortId);
+                              return (
+                                <div key={s.stopId} className="border-b last:border-b-0 border-slate-800 pb-1 last:pb-0">
+                                  <div className="font-semibold text-teal-200">
+                                    {s.clientName} → {s.destinationPortName} (Cat. {dest?.portCategory || 'B'})
+                                  </div>
+                                  <div className="text-slate-300">
+                                    {s.items
+                                      .map((it) => `${it.quantity}× ${getProductById(it.productId)?.name || it.productId}`)
+                                      .join(', ')}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1 text-[11px] font-mono-tabular text-slate-300">
+                            <div>Poids : {order.totalWeightKg} kg</div>
+                            <div>Volume : {order.totalVolumeM3} m³</div>
+                            <div>Fuel est. : -{order.estimatedFuelCost} HTG</div>
+                            <div>Taxes : -{order.estimatedPortFees} HTG</div>
+                          </div>
+                          <div className="text-[11px] font-mono-tabular text-emerald-300">
+                            Brut : +{order.totalRewardGourdes} HTG · Net est. : +{estNet} HTG · +{order.rewardXp} XP
+                          </div>
+                          {!validation.ok && (
+                            <div className="text-[11px] text-rose-300 bg-rose-950/40 rounded px-2 py-1">
+                              {validation.reason}
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={!validation.ok || Boolean(loadingState?.active)}
+                          onClick={() => onAcceptCommercialOrder(order)}
+                          className={`w-full py-2 rounded-lg font-bold text-xs cursor-pointer ${
+                            validation.ok && !loadingState?.active
+                              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                          }`}
+                        >
+                          Charger à quai (3D)
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: MARCHÉ (5 CATÉGORIES DE PRODUITS) */}
+          {tab === 'marche' && (
+            <div className="space-y-4">
+              {/* 5 Product Category Tabs */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PRODUCT_GROUPS.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setCatalogFilter(g.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      catalogFilter === g.id
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-[#092134] text-slate-300 hover:text-white border border-slate-700/70'
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+
               <div className="overflow-x-auto rounded-xl border border-slate-700/70">
                 <table className="w-full text-left text-xs sm:text-sm">
                   <thead className="bg-[#051422] text-slate-400 text-xs">
                     <tr>
                       <th className="py-2.5 px-3">Produit</th>
-                      <th className="py-2.5 px-3">Poids</th>
-                      <th className="py-2.5 px-3">Stock port</th>
+                      <th className="py-2.5 px-3">Poids / Vol.</th>
+                      <th className="py-2.5 px-3">Stock</th>
                       <th className="py-2.5 px-3">Achat</th>
                       <th className="py-2.5 px-3">Vente</th>
-                      <th className="py-2.5 px-3">En cale</th>
+                      <th className="py-2.5 px-3">Cale libre</th>
                       <th className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80 bg-[#081d2f]">
-                    {TRADE_PRODUCTS.map((prod) => {
+                    {filteredProducts.map((prod) => {
                       const { buyPrice, sellPrice, trend } = getPortProductPrice(port, prod.id, marketStock);
-                      const inCargo = career.cargo.find((c) => c.productId === prod.id);
+                      const freeCargo = career.cargo.find((c) => c.productId === prod.id && !c.orderId);
+                      const reservedQty = career.cargo
+                        .filter((c) => c.productId === prod.id && Boolean(c.orderId))
+                        .reduce((sum, c) => sum + c.quantity, 0);
                       const portQty = marketStock[port.id]?.[prod.id] ?? 20;
 
                       return (
@@ -292,10 +576,13 @@ export const PortModal: React.FC<PortModalProps> = ({
                               )}
                             </div>
                             <div className="text-[11px] text-slate-400">
-                              {prod.category} · {prod.unit}
+                              {prod.catalogGroup} · {prod.unit}
+                              {prod.transportCondition ? ` · ${prod.transportCondition}` : ''}
                             </div>
                           </td>
-                          <td className="py-2.5 px-3 font-mono-tabular text-slate-300">{prod.weightKg} kg</td>
+                          <td className="py-2.5 px-3 font-mono-tabular text-slate-300">
+                            {prod.weightKg} kg · {prod.volumeM3} m³
+                          </td>
                           <td className="py-2.5 px-3 font-mono-tabular text-slate-300">{portQty}</td>
                           <td className="py-2.5 px-3 font-mono-tabular">
                             <span className={trend === 'bas' ? 'text-emerald-300 font-semibold' : 'text-slate-100'}>
@@ -308,7 +595,12 @@ export const PortModal: React.FC<PortModalProps> = ({
                             </span>
                           </td>
                           <td className="py-2.5 px-3 font-mono-tabular text-sky-200">
-                            {inCargo ? `${inCargo.quantity} (moy. ${Math.round(inCargo.avgPurchasePrice)})` : '—'}
+                            <div>
+                              {freeCargo ? `${freeCargo.quantity} (moy. ${Math.round(freeCargo.avgPurchasePrice)})` : '—'}
+                            </div>
+                            {reservedQty > 0 && (
+                              <div className="text-[10px] text-emerald-300">+{reservedQty} contrat</div>
+                            )}
                           </td>
                           <td className="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
                             <button
@@ -325,13 +617,13 @@ export const PortModal: React.FC<PortModalProps> = ({
                             >
                               +5
                             </button>
-                            {inCargo && (
+                            {freeCargo && (
                               <button
                                 type="button"
-                                onClick={() => onSellCargo(prod.id, inCargo.quantity)}
+                                onClick={() => onSellCargo(prod.id, freeCargo.quantity)}
                                 className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold cursor-pointer"
                               >
-                                Vendre ({inCargo.quantity})
+                                Vendre ({freeCargo.quantity})
                               </button>
                             )}
                           </td>
@@ -344,95 +636,7 @@ export const PortModal: React.FC<PortModalProps> = ({
             </div>
           )}
 
-          {tab === 'missions' && (
-            <div className="space-y-4">
-              {career.activeMissions.length > 0 && (
-                <div>
-                  <h3 className="text-sm font-semibold text-amber-300 mb-2">Missions en cours</h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {career.activeMissions.map((m) => {
-                      const meta = getMissionMeta(m);
-                      return (
-                        <div key={m.id} className="rounded-xl border border-amber-400/35 bg-[#121c2b] p-3.5 space-y-1.5">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="text-amber-300 uppercase font-semibold">{m.category}</span>
-                            <span className="text-[11px] text-slate-400">
-                              {meta.distNm} MN · ~{meta.estMin} min
-                            </span>
-                          </div>
-                          <div className="font-semibold text-white">{m.title}</div>
-                          <p className="text-xs text-slate-300">{m.description}</p>
-                          {m.identifiedRisks && m.identifiedRisks.length > 0 && (
-                            <div className="text-[11px] text-rose-200">
-                              Risques : {m.identifiedRisks.join(' · ')}
-                            </div>
-                          )}
-                          <div className="text-xs font-mono-tabular text-emerald-300">
-                            Récompense : +{m.rewardGourdes} HTG · +{m.rewardRep} Rép.
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <h3 className="text-sm font-semibold text-sky-200 mb-2">
-                  Contrats disponibles au port de {port.name}
-                </h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {availableMissions.map((m) => {
-                    const alreadyActive = career.activeMissions.some((am) => am.id === m.id);
-                    const meta = getMissionMeta(m);
-                    return (
-                      <div key={m.id} className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4 flex flex-col justify-between">
-                        <div>
-                          <div className="flex items-center justify-between text-xs text-slate-400">
-                            <span className="uppercase text-sky-300 font-semibold">
-                              {m.category} · {m.difficultyLabel || 'Standard'}
-                            </span>
-                            <span className="font-mono-tabular">
-                              {meta.distNm} MN · ~{meta.estMin} min
-                            </span>
-                          </div>
-                          <h4 className="font-semibold text-white mt-1">{m.title}</h4>
-                          <p className="text-xs text-slate-300 mt-1 leading-relaxed">{m.description}</p>
-                          <div className="mt-2 text-[11px] text-sky-200">
-                            Trajet : {meta.originName} → {meta.targetName}
-                          </div>
-                          {m.identifiedRisks && m.identifiedRisks.length > 0 && (
-                            <div className="mt-1 text-[11px] text-amber-200">
-                              Risques : {m.identifiedRisks.join(' · ')}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="mt-3 pt-3 border-t border-slate-700/60 flex items-center justify-between">
-                          <div className="text-xs font-mono-tabular text-amber-300">
-                            +{m.rewardGourdes} HTG · +{m.rewardRep} Rép.
-                          </div>
-                          <button
-                            type="button"
-                            disabled={alreadyActive}
-                            onClick={() => onAcceptMission(m)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                              alreadyActive
-                                ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
-                                : 'bg-teal-500 hover:bg-teal-400 text-slate-950'
-                            }`}
-                          >
-                            {alreadyActive ? 'Acceptée' : 'Accepter'}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-
+          {/* TAB 3: CHANTIER NAVAL (19 BATEAUX) */}
           {tab === 'chantier' && (
             <div className="space-y-5">
               {/* Customization Panel for Active Vessel */}
@@ -503,13 +707,10 @@ export const PortModal: React.FC<PortModalProps> = ({
                 </div>
               </div>
 
-              {/* 13 Boats Catalog */}
+              {/* 19 Boats Catalog with Level Unlocks & Fleet Health */}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {BOATS_CATALOG.map((b) => {
-                  const owned = career.ownedBoatIds.includes(b.id);
-                  const equipped = career.activeBoatId === b.id;
-                  const canAfford = career.gourdes >= b.price;
-
+                {boatStatuses.map(({ boat: b, owned, isActive: equipped, unlockedByLevel, affordable, reason }) => {
+                  const health = getVesselHealth(career, b.id);
                   return (
                     <div
                       key={b.id}
@@ -521,8 +722,9 @@ export const PortModal: React.FC<PortModalProps> = ({
                     >
                       <div>
                         <div className="flex items-center justify-between text-[11px] text-slate-400">
-                          <span>{b.creoleName}</span>
-                          <span>
+                          <span>{b.creoleName} · Niv.{b.requiredLevel}+</span>
+                          <span className="uppercase text-sky-300 font-semibold">
+                            {b.sizeClass} ·{' '}
                             {b.propulsion === 'sail' ? 'Voile' : b.propulsion === 'hybrid' ? 'Hybride' : 'Moteur'}
                           </span>
                         </div>
@@ -536,31 +738,38 @@ export const PortModal: React.FC<PortModalProps> = ({
 
                         <div className="mt-3 grid grid-cols-2 gap-1.5 text-[11px] font-mono-tabular text-slate-200">
                           <div>Vitesse : {b.maxSpeedKnots} nds</div>
-                          <div>Cale : {b.cargoCapacityKg} kg</div>
-                          <div>Stabilité : {Math.round(b.stability * 100)}%</div>
-                          <div>Passagers : {b.passengerCapacity}</div>
+                          <div>Cale : {b.cargoCapacityKg} kg / {b.cargoVolumeM3} m³</div>
+                          <div>Tirant : {b.draftMeters} m</div>
+                          <div>Tenue mer : {Math.round(b.waveResistance * 100)}%</div>
                         </div>
+                        {owned && (
+                          <div className="mt-1.5 text-[11px] text-emerald-300 font-mono-tabular">
+                            État coque : {Math.round(health.hull)}/{b.maxHull} ({100 - health.wearPct}%)
+                          </div>
+                        )}
                       </div>
 
-                      <div className="mt-4 pt-3 border-t border-slate-700/60 flex items-center justify-between">
+                      <div className="mt-4 pt-3 border-t border-slate-700/60 flex items-center justify-between gap-2">
                         <span className="font-mono-tabular text-sm font-semibold text-amber-300">
                           {owned ? 'Acquis' : `${b.price.toLocaleString('fr-FR')} HTG`}
                         </span>
                         <button
                           type="button"
-                          disabled={equipped || (!owned && !canAfford)}
+                          disabled={equipped || (!owned && (!unlockedByLevel || !affordable))}
                           onClick={() => onBuyOrEquipBoat(b.id)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                          title={reason}
+                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                             equipped
                               ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50 cursor-default'
                               : owned
                                 ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                                : canAfford
+                                : unlockedByLevel && affordable
                                   ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                  : 'bg-slate-800 text-slate-400 cursor-not-allowed'
                           }`}
                         >
-                          {equipped ? 'Équipé' : owned ? 'Équiper' : 'Acheter'}
+                          {!owned && !unlockedByLevel && <Lock className="w-3 h-3" />}
+                          {equipped ? 'Équipé' : owned ? 'Équiper' : reason || 'Acheter'}
                         </button>
                       </div>
                     </div>
@@ -570,15 +779,47 @@ export const PortModal: React.FC<PortModalProps> = ({
             </div>
           )}
 
+          {/* TAB 4: 32 PORTS, CAPITAINES & FINANCES */}
           {tab === 'capitaines' && (
             <div className="space-y-6">
+              {/* Financial Ledger */}
+              <div className="rounded-xl border border-sky-400/30 bg-[#081f31] p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-emerald-300">
+                    Journal Financier du Bord (Solde net : {fin.netBalance >= 0 ? '+' : ''}
+                    {fin.netBalance.toLocaleString('fr-FR')} HTG)
+                  </h3>
+                  <span className="text-slate-400 font-mono-tabular">
+                    Carburant: -{fin.fuelExpenses} · Taxes: -{fin.portFeeExpenses} · Rép.: -{fin.repairExpenses}
+                  </span>
+                </div>
+                <div className="max-h-36 overflow-y-auto totinav-scroll divide-y divide-slate-800/70 rounded-lg bg-[#051422]">
+                  {(career.financialLedger || []).slice(0, 12).map((entry) => (
+                    <div key={entry.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                      <span className="text-slate-200">{entry.description}</span>
+                      <span
+                        className={`font-mono-tabular shrink-0 ${
+                          entry.amount >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                        }`}
+                      >
+                        {entry.amount >= 0 ? '+' : ''}
+                        {entry.amount} HTG
+                      </span>
+                    </div>
+                  ))}
+                  {(!career.financialLedger || career.financialLedger.length === 0) && (
+                    <div className="px-3 py-2 text-slate-500">Aucune écriture comptable enregistrée pour l’instant.</div>
+                  )}
+                </div>
+              </div>
+
               {/* Experienced Captains & SuperStars */}
               <div>
                 <h3 className="text-sm font-semibold text-amber-300 mb-2">
-                  Capitaines expérimentés &amp; SuperStars de TÒTINAV
+                  Capitaines &amp; Flotte Commerciale de TÒTINAV ({CAPTAINS_ROSTER.length})
                 </h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {CAPTAINS_ROSTER.slice(0, 7).map((cap) => (
+                  {CAPTAINS_ROSTER.map((cap) => (
                     <div
                       key={cap.id}
                       className={`rounded-xl border p-3.5 ${
@@ -599,44 +840,179 @@ export const PortModal: React.FC<PortModalProps> = ({
                       </div>
                       <p className="text-xs text-slate-300 mt-1.5 italic">{cap.dialogues[0]}</p>
                       <div className="mt-2 text-[11px] text-sky-200">
-                        Ligne : {cap.routePortIds.map((id) => LOCALITIES.find((l) => l.id === id)?.name).join(' → ')}
+                        Ligne : {cap.routePortIds.map((id) => getLocalityById(id)?.name || id).join(' → ')}
                       </div>
                     </div>
                   ))}
                 </div>
               </div>
 
-              {/* All 12 Localities Quick Directory */}
+              {/* 20 Tortuga Points + 12 Grande Terre Destinations */}
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-emerald-300 mb-2">
+                    Île de la Tortue — 20 points côtiers (Est → Ouest)
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {TORTUGA_LOCALITIES.map((loc, idx) => {
+                      const compat = canVesselDockAtPort(activeBoat.sizeClass, loc);
+                      return (
+                        <div
+                          key={loc.id}
+                          className="rounded-xl border border-slate-700/70 bg-[#0a2033] p-2.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] text-slate-400">
+                              #{idx + 1} · Cat. {loc.portCategory} · Taxe {loc.portFeeGourdes} HTG
+                            </div>
+                            <div className="text-xs font-semibold text-white truncate">{loc.name}</div>
+                            {!compat.allowed && (
+                              <div className="text-[10px] text-rose-300">Trop grand pour ce port</div>
+                            )}
+                          </div>
+                          {loc.id !== port.id ? (
+                            <button
+                              type="button"
+                              onClick={() => onSailToPortRoute(loc.id)}
+                              className="px-2.5 py-1 rounded-lg bg-sky-600/80 hover:bg-sky-500 text-white text-[11px] font-medium whitespace-nowrap cursor-pointer"
+                            >
+                              Cap vers
+                            </button>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-emerald-300">À quai</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <h3 className="text-sm font-semibold text-amber-300 mb-2">
+                    Grande Terre — 12 destinations (Ouest → Est)
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {GRANDE_TERRE_LOCALITIES.map((loc, idx) => {
+                      const compat = canVesselDockAtPort(activeBoat.sizeClass, loc);
+                      return (
+                        <div
+                          key={loc.id}
+                          className="rounded-xl border border-slate-700/70 bg-[#0a2033] p-2.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[10px] text-slate-400">
+                              #{idx + 1} · Cat. {loc.portCategory} · Taxe {loc.portFeeGourdes} HTG
+                            </div>
+                            <div className="text-xs font-semibold text-white truncate">{loc.name}</div>
+                            {!compat.allowed && (
+                              <div className="text-[10px] text-rose-300">Trop grand pour ce port</div>
+                            )}
+                          </div>
+                          {loc.id !== port.id ? (
+                            <button
+                              type="button"
+                              onClick={() => onSailToPortRoute(loc.id)}
+                              className="px-2.5 py-1 rounded-lg bg-sky-600/80 hover:bg-sky-500 text-white text-[11px] font-medium whitespace-nowrap cursor-pointer"
+                            >
+                              Cap vers
+                            </button>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-emerald-300">À quai</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: MISSIONS CLASSIQUES */}
+          {tab === 'missions' && (
+            <div className="space-y-4">
+              {career.activeMissions.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-semibold text-amber-300 mb-2">Missions en cours</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {career.activeMissions.map((m) => {
+                      const meta = getMissionMeta(m);
+                      return (
+                        <div key={m.id} className="rounded-xl border border-amber-400/35 bg-[#121c2b] p-3.5 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-amber-300 uppercase font-semibold">{m.category}</span>
+                            <span className="text-[11px] text-slate-400">
+                              {meta.distNm} MN · ~{meta.estMin} min
+                            </span>
+                          </div>
+                          <div className="font-semibold text-white">{m.title}</div>
+                          <p className="text-xs text-slate-300">{m.description}</p>
+                          <div className="text-xs font-mono-tabular text-emerald-300">
+                            Récompense : +{m.rewardGourdes} HTG · +{m.rewardRep} Rép.
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <h3 className="text-sm font-semibold text-sky-200 mb-2">
-                  Les 12 Localités Maritimes (Île de la Tortue &amp; Grande Terre)
+                  Missions locales au port de {port.name}
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {LOCALITIES.map((loc) => (
-                    <div
-                      key={loc.id}
-                      className="rounded-xl border border-slate-700/70 bg-[#0a2033] p-3 flex items-center justify-between gap-2"
-                    >
-                      <div>
-                        <div className="text-[10px] text-slate-400">{loc.island}</div>
-                        <div className="text-sm font-semibold text-white">{loc.name}</div>
-                        <div className="text-[10px] font-mono-tabular text-slate-400">
-                          {loc.lat.toFixed(3)}°N · {Math.abs(loc.lon).toFixed(3)}°W
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {availableMissions.map((m) => {
+                    const alreadyActive = career.activeMissions.some((am) => am.id === m.id);
+                    const meta = getMissionMeta(m);
+                    return (
+                      <div key={m.id} className="rounded-xl border border-slate-700/70 bg-[#0b2338] p-4 flex flex-col justify-between">
+                        <div>
+                          <div className="flex items-center justify-between text-xs text-slate-400">
+                            <span className="uppercase text-sky-300 font-semibold">
+                              {m.category} · {m.difficultyLabel || 'Standard'}
+                            </span>
+                            <span className="font-mono-tabular">
+                              {meta.distNm} MN · ~{meta.estMin} min
+                            </span>
+                          </div>
+                          <h4 className="font-semibold text-white mt-1">{m.title}</h4>
+                          <p className="text-xs text-slate-300 mt-1 leading-relaxed">{m.description}</p>
+                          <div className="mt-2 text-[11px] text-sky-200">
+                            Trajet : {meta.originName} → {meta.targetName}
+                          </div>
+                          {m.requiredProductId && m.requiredQuantity && (
+                            <div className="mt-1.5 text-[11px] font-medium text-amber-200">
+                              Cargaison requise : {m.requiredQuantity}×{' '}
+                              {getProductById(m.requiredProductId)?.name || m.requiredProductId} (en cale :{' '}
+                              {career.cargo
+                                .filter((c) => c.productId === m.requiredProductId)
+                                .reduce((s, c) => s + c.quantity, 0)}
+                              /{m.requiredQuantity})
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="mt-3 pt-3 border-t border-slate-700/60 flex items-center justify-between">
+                          <div className="text-xs font-mono-tabular text-amber-300">
+                            +{m.rewardGourdes} HTG · +{m.rewardRep} Rép.
+                          </div>
+                          <button
+                            type="button"
+                            disabled={alreadyActive}
+                            onClick={() => onAcceptMission(m)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                              alreadyActive
+                                ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
+                                : 'bg-teal-500 hover:bg-teal-400 text-slate-950'
+                            }`}
+                          >
+                            {alreadyActive ? 'Acceptée' : 'Accepter'}
+                          </button>
                         </div>
                       </div>
-                      {loc.id !== port.id ? (
-                        <button
-                          type="button"
-                          onClick={() => onSailToPortRoute(loc.id)}
-                          className="px-2.5 py-1.5 rounded-lg bg-sky-600/80 hover:bg-sky-500 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
-                        >
-                          Cap vers
-                        </button>
-                      ) : (
-                        <span className="text-xs font-semibold text-emerald-300">À quai</span>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </div>

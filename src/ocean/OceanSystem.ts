@@ -11,8 +11,8 @@ export class OceanSystem {
   private readonly material: THREE.ShaderMaterial;
 
   constructor(quality: GraphicsQuality) {
-    const segs = quality === 'bas' ? 72 : quality === 'moyen' ? 104 : 136;
-    const geometry = new THREE.PlaneGeometry(1800, 1200, segs, segs);
+    const segs = quality === 'bas' ? 76 : quality === 'moyen' ? 112 : 148;
+    const geometry = new THREE.PlaneGeometry(2400, 1500, segs, segs);
     geometry.rotateX(-Math.PI / 2);
 
     this.material = new THREE.ShaderMaterial({
@@ -91,10 +91,12 @@ export class OceanSystem {
           vec3 N = normalize(vNormal + vec3(r1x + r2x, 0.0, r1z + r2z));
           vec3 V = normalize(cameraPosition - vWorldPos);
 
-          // Shallow turquoise zones near Tortuga (z ~ -112) and Grande Terre coast (z > 65)
-          float tortueDist = length(vec2((vWorldPos.x) / 205.0, (vWorldPos.z + 112.0) / 56.0));
-          float tortueShallow = 1.0 - smoothstep(0.85, 1.45, tortueDist);
-          float mainlandShallow = smoothstep(32.0, 96.0, vWorldPos.z);
+          // Shallow turquoise zones near Tortuga (x ~ -26, z ~ -130) and Grande Terre curved coast
+          float tortueDx = (vWorldPos.x + 26.0) / 252.0;
+          float tortueDist = length(vec2(tortueDx, (vWorldPos.z + 130.0 + tortueDx * 5.0) / 56.0));
+          float tortueShallow = 1.0 - smoothstep(0.88, 1.48, tortueDist);
+          float coastZApprox = 74.0 + smoothstep(100.0, 620.0, abs(vWorldPos.x + 10.0)) * 88.0;
+          float mainlandShallow = smoothstep(coastZApprox - 48.0, coastZApprox + 14.0, vWorldPos.z);
           float shallowMask = clamp(max(tortueShallow, mainlandShallow), 0.0, 1.0);
 
           vec3 baseDeep = mix(uDeepColor, vec3(0.03, 0.14, 0.25), vStorm * 0.45);
@@ -132,7 +134,7 @@ export class OceanSystem {
     });
 
     this.mesh = new THREE.Mesh(geometry, this.material);
-    this.mesh.position.set(50, 0, -20);
+    this.mesh.position.set(0, 0, 20);
     this.mesh.receiveShadow = false;
   }
 

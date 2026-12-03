@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Anchor, Compass, Edit3, Globe, Map as MapIcon, Play, ShieldCheck, Upload, UserCheck } from 'lucide-react';
+import { BOATS_CATALOG } from '../data/boatsData';
+import { getCareerLevelForXp } from '../difficulty/careerProgression';
 import { getUiDict } from '../i18n/translations';
 import { AppLanguage, GraphicsQuality, PlayerCareerState } from '../types/game';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -37,6 +39,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [nameError, setNameError] = useState<string | null>(null);
 
   const t = getUiDict(editingProfile ? langInput : career.language);
+  const levelDef = getCareerLevelForXp(career.xp ?? 0);
 
   const handleConfirmProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,7 +185,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <div className="rounded-2xl border border-sky-400/30 bg-[#061826]/92 p-4 shadow-xl space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-[11px] text-sky-300 uppercase tracking-wider">{t.careerRank}</div>
+                  <div className="text-[11px] text-sky-300 uppercase tracking-wider">
+                    Niveau {levelDef.level}/15 · {levelDef.title}
+                  </div>
                   <div className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
                     <span>{career.captainName}</span>
                     <span className="text-xs font-normal text-amber-300 font-mono-tabular">
@@ -190,7 +195,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     </span>
                   </div>
                   <div className="text-xs text-slate-300">
-                    {activeBoatName} · {career.visitedPortIds.length}/12 ports
+                    {activeBoatName} · {career.visitedPortIds.length}/32 localités · {career.xp ?? 0} XP
                   </div>
                 </div>
                 <button
@@ -311,11 +316,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-200/85 hud-text-shadow">
         <div className="flex items-center gap-2">
           <Anchor className="w-3.5 h-3.5 text-amber-400" />
-          <span>12 Localités · 13 Bateaux · Wildin, Willy, Dieudius &amp; SuperStars</span>
+          <span>32 Localités (20 Tortue · 12 Grande Terre) · {BOATS_CATALOG.length} Bateaux · 5 Catégories</span>
         </div>
         <div className="flex items-center gap-1.5 text-slate-300/90">
           <Compass className="w-3.5 h-3.5 text-sky-300" />
-          <span>Z/W Accélérer · Q/D Direction · Espace Freiner · E Accoster · C Caméra</span>
+          <span>Z/W Accélérer · Q/D Direction · Espace Freiner · C Caméra · Accostage auto</span>
         </div>
       </div>
     </div>

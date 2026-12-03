@@ -1,6 +1,7 @@
 import { TRADE_PRODUCTS, getProductById } from '../data/economyData';
 import { LOCALITIES } from '../data/worldData';
 import { CargoItem, Locality, PlayerCareerState } from '../types/game';
+import { getTotalCargoVolumeM3, getTotalCargoWeightKg } from './cargoManager';
 
 export type PortMarketStock = Record<string, Record<string, number>>; // portId -> productId -> stock qty
 
@@ -10,7 +11,6 @@ export function createInitialMarketStock(): PortMarketStock {
     stock[port.id] = {};
     for (const prod of TRADE_PRODUCTS) {
       const supply = port.supplyMultipliers[prod.id] ?? 1;
-      // Ports that supply a product start with higher stock
       stock[port.id][prod.id] = supply < 0.9 ? 45 : prod.isRare ? 12 : 24;
     }
   }
@@ -31,7 +31,6 @@ export function getPortProductPrice(
   let stockFactor = 1.0;
   if (marketStock && marketStock[port.id] && marketStock[port.id][productId] !== undefined) {
     const qty = marketStock[port.id][productId];
-    // Bounded ±15% supply/demand pressure from NPC and player trading
     stockFactor = Math.max(0.85, Math.min(1.18, 1.12 - qty * 0.005));
   }
 
@@ -62,12 +61,7 @@ export function applyNpcTradeImpact(
   };
 }
 
-export function getTotalCargoWeightKg(cargo: CargoItem[]): number {
-  return cargo.reduce((sum, item) => {
-    const prod = getProductById(item.productId);
-    return sum + (prod ? prod.weightKg * item.quantity : 0);
-  }, 0);
-}
+export { getTotalCargoWeightKg, getTotalCargoVolumeM3 };
 
 export function buyCargoProduct(
   career: PlayerCareerState,
@@ -75,7 +69,8 @@ export function buyCargoProduct(
   productId: string,
   qty: number,
   capacityKg: number,
-  marketStock: PortMarketStock
+  marketStock: PortMarketStock,
+  capacityVolumeM3 = Infinity
 ): { ok: boolean; error?: string; career: PlayerCareerState; marketStock: PortMarketStock } {
   const prod = getProductById(productId);
   if (!prod || qty <= 0) return { ok: false, error: 'Produit invalide', career, marketStock };
@@ -83,10 +78,15 @@ export function buyCargoProduct(
   const { buyPrice } = getPortProductPrice(port, productId, marketStock);
   const totalCost = buyPrice * qty;
   const currentWeight = getTotalCargoWeightKg(career.cargo);
+  const currentVolume = getTotalCargoVolumeM3(career.cargo);
   const addedWeight = prod.weightKg * qty;
+  const addedVolume = prod.volumeM3 * qty;
 
-  if (currentWeight + addedWeight > capacityKg) {
-    return { ok: false, error: 'Capacité de cale insuffisante', career, marketStock };
+  if (currentWeight + addedWeight > capacityKg + 0.01) {
+    return { ok: false, error: 'Capacité de cale (poids kg) insuffisante', career, marketStock };
+  }
+  if (currentVolume + addedVolume > capacityVolumeM3 + 0.01) {
+    return { ok: false, error: 'Volume de cale (m³) insuffisant', career, marketStock };
   }
   if (career.gourdes < totalCost) {
     return { ok: false, error: 'Fonds en Gourdes insuffisants', career, marketStock };
@@ -97,8 +97,8 @@ export function buyCargoProduct(
     return { ok: false, error: 'Stock du port insuffisant', career, marketStock };
   }
 
-  const nextCargo = [...career.cargo];
-  const existingIdx = nextCargo.findIndex((c) => c.productId === productId);
+  const nextCargo: CargoItem[] = [...career.cargo];
+  const existingIdx = nextCargo.findIndex((c) => c.productId === productId && !c.orderId);
   if (existingIdx >= 0) {
     const prev = nextCargo[existingIdx];
     const totalQty = prev.quantity + qty;
@@ -128,9 +128,10 @@ export function sellCargoProduct(
   qty: number,
   marketStock: PortMarketStock
 ): { ok: boolean; profit: number; error?: string; career: PlayerCareerState; marketStock: PortMarketStock } {
-  const existingIdx = career.cargo.findIndex((c) => c.productId === productId);
+  // Prefer selling free-trade cargo rather than reserved client contract cargo
+  const existingIdx = career.cargo.findIndex((c) => c.productId === productId && !c.orderId);
   if (existingIdx < 0 || qty <= 0) {
-    return { ok: false, profit: 0, error: 'Produit absent de la cale', career, marketStock };
+    return { ok: false, profit: 0, error: 'Produit commercial libre absent de la cale', career, marketStock };
   }
 
   const item = career.cargo[existingIdx];

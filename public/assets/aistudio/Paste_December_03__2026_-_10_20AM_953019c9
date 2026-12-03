@@ -1,0 +1,778 @@
+# PROMPT DE MISE À JOUR MAJEURE — TÒTINAV 6.6.6
+## Réseau maritime haïtien, ports de l'Île de la Tortue, transport commercial, gros bateaux et progression professionnelle
+
+**Projet :** TÒTINAV — Wout Lanmè Latòti a  
+**Auteur :** ING. Worvensky-Wadson PIERRE  
+**Version cible :** TÒTINAV 6.6.6 — Grande mise à jour du monde maritime et du commerce.
+
+# 1. OBJECTIF GÉNÉRAL
+
+Je veux faire évoluer TÒTINAV 6.6.6 pour obtenir un véritable jeu de simulation maritime commerciale basé sur les déplacements entre l'Île de la Tortue et la côte de la Grande Terre, notamment le département du Nord-Ouest et le département du Nord jusqu'au Cap-Haïtien.
+
+Cette mise à jour doit transformer le fonctionnement des ports, des missions, des marchandises, des bateaux et de la progression du joueur.
+
+Le joueur doit pouvoir commencer comme petit transporteur maritime sur l'Île de la Tortue, développer son activité, acheter des bateaux plus puissants, obtenir des contrats commerciaux importants et effectuer des traversées de plus en plus longues.
+
+**Ne recommence pas le projet depuis zéro.** Analyse d'abord l'architecture existante, sauvegarde le projet et conserve les fonctionnalités déjà développées : profil du capitaine, pilotage, météo, vagues, missions, radio VHF, sauvetage, capitaines NPC, économie, carrière et sauvegardes.
+
+La priorité géographique et commerciale doit être l'Île de la Tortue et ses liaisons avec la Grande Terre.
+
+# 2. ORGANISATION GÉOGRAPHIQUE DE L'ÎLE DE LA TORTUE
+
+## 2.1 Les 20 points d'embarquement de la côte sud
+
+Créer et organiser les 20 points d'embarquement de la côte sud de l'Île de la Tortue, en respectant impérativement l'ordre géographique indiqué ci-dessous.
+
+Le parcours commence à la Tête-de-l'Île, à l'est, et se termine à la Pointe-Ouest.
+
+| Ordre | Port ou zone d'embarquement |
+|---:|---|
+| 1 | Tête-de-l'Île |
+| 2 | Coquillage |
+| 3 | Aux Figuiers |
+| 4 | Carénage |
+| 5 | Pointe-Maçon |
+| 6 | Gros Sable |
+| 7 | Basse-Terre |
+| 8 | La Croix |
+| 9 | Vieux-Fer |
+| 10 | Cayonne |
+| 11 | Anse-Manchette |
+| 12 | Pointe-des-Oiseaux |
+| 13 | Grand Mahé |
+| 14 | Ti Mahé |
+| 15 | Monbin |
+| 16 | Tamarin |
+| 17 | Rosolière |
+| 18 | La Vallée |
+| 19 | Boucan Guêpe |
+| 20 | Pointe-Ouest |
+
+**Règle géographique obligatoire :**
+
+- Respecter exactement cet ordre d'est en ouest.
+- Ne pas mélanger les localités.
+- Ne pas placer les points au hasard.
+- Ne pas inverser la côte nord et la côte sud.
+- Tous ces points doivent être situés sur le côté de l'Île de la Tortue qui fait face à la Grande Terre.
+- Créer des itinéraires maritimes cohérents entre les points.
+
+Tous ces lieux ne doivent pas nécessairement être représentés comme de grands ports aménagés. Certains doivent être de petits débarcadères, des plages d'embarquement, des zones de pêche ou des points d'accès pour les chaloupes.
+
+## 2.2 Différentes catégories de ports sur l'île
+
+Créer trois catégories :
+
+**Catégorie A — Petits points d'embarquement**
+
+Tête-de-l'Île, Coquillage, Aux Figuiers, Carénage, Gros Sable, La Croix, Vieux-Fer, Anse-Manchette, Monbin, Rosolière et Boucan Guêpe.
+
+Ces lieux doivent être adaptés aux petites chaloupes, aux pêcheurs, aux embarcations légères et aux petits transports de proximité.
+
+**Catégorie B — Ports locaux intermédiaires**
+
+Pointe-Maçon, Basse-Terre, Cayonne, Pointe-des-Oiseaux, Grand Mahé, Ti Mahé, Tamarin et La Vallée.
+
+Ils peuvent accueillir des chaloupes motorisées plus importantes, des bateaux de pêche, des embarcations de transport et des opérations commerciales de taille moyenne, selon leur capacité définie dans le jeu.
+
+**Catégorie C — Points de départ des grandes opérations**
+
+Développer particulièrement Basse-Terre, Pointe-Maçon et les autres points adaptés pour accueillir les grandes missions commerciales, en fonction de la géométrie et des installations réellement représentées.
+
+Ne pas attribuer artificiellement à un petit débarcadère la capacité d'accueillir un grand navire.
+
+# 3. PORTS DE LA GRANDE TERRE — DU NORD-OUEST JUSQU'AU CAP-HAÏTIEN
+
+Intégrer les destinations maritimes suivantes, dans l'ordre général d'ouest en est, pour construire le réseau commercial de la Grande Terre.
+
+| Ordre | Département | Port ou zone maritime |
+|---:|---|---|
+| 1 | Nord-Ouest | Môle-Saint-Nicolas |
+| 2 | Nord-Ouest | Baie-de-Henne |
+| 3 | Nord-Ouest | Jean-Rabel |
+| 4 | Nord-Ouest | Port-de-Paix |
+| 5 | Nord-Ouest | Saint-Louis-du-Nord |
+| 6 | Nord-Ouest | Anse-à-Foleur |
+| 7 | Nord | Borgne |
+| 8 | Nord | Port-Margot |
+| 9 | Nord | Limbé |
+| 10 | Nord | Bas-Limbé |
+| 11 | Nord | Acul-du-Nord |
+| 12 | Nord | Cap-Haïtien |
+
+**Important :** cette liste constitue le réseau de destinations à intégrer au jeu. Vérifier les positions géographiques, les accès maritimes et les éventuels points de débarquement avant de construire les cartes. Ne pas présenter automatiquement chaque localité comme un port commercial équipé d'un quai profond.
+
+## 3.1 Liaisons entre l'île et la Grande Terre
+
+Créer des routes maritimes entre les 20 points de l'Île de la Tortue et les destinations de la Grande Terre.
+
+Les trajets doivent respecter :
+- La position réelle des côtes.
+- Les distances maritimes.
+- Les zones de navigation possibles.
+- Les récifs et les hauts-fonds.
+- Les conditions météorologiques.
+- Les capacités des bateaux.
+- Les possibilités d'accostage.
+
+Exemples de missions :
+- Basse-Terre → Port-de-Paix.
+- Pointe-Maçon → Port-de-Paix.
+- Grand Mahé → Jean-Rabel.
+- Tamarin → Saint-Louis-du-Nord.
+- Pointe-Ouest → Môle-Saint-Nicolas.
+- Basse-Terre → Cap-Haïtien.
+- Port-de-Paix → Cap-Haïtien.
+- Cap-Haïtien → Port-de-Paix.
+
+Ne pas limiter le joueur à ces exemples : créer plusieurs combinaisons de missions selon les contrats et les capacités de transport.
+
+# 4. SYSTÈME DE NIVEAUX ET PROGRESSION DE CARRIÈRE
+
+Augmenter considérablement les niveaux du jeu pour permettre une véritable évolution professionnelle.
+
+Créer au minimum 15 niveaux de carrière.
+
+| Niveau | Grade | Type d'activité |
+|---:|---|---|
+| 1 | Apprenti marin | Découverte et petites livraisons |
+| 2 | Petit transporteur | Transport local |
+| 3 | Capitaine débutant | Petites traversées |
+| 4 | Capitaine local | Commerce entre localités |
+| 5 | Capitaine confirmé | Missions régulières |
+| 6 | Transporteur professionnel | Cargaisons moyennes |
+| 7 | Capitaine commercial | Contrats commerciaux |
+| 8 | Capitaine expérimenté | Traversées plus longues |
+| 9 | Transporteur régional | Grandes livraisons |
+| 10 | Capitaine de grande chaloupe | Bateaux de grande capacité |
+| 11 | Armateur débutant | Gestion de plusieurs bateaux |
+| 12 | Armateur professionnel | Grands contrats |
+| 13 | Capitaine longue distance | Routes éloignées |
+| 14 | Grand armateur | Transport de gros volumes |
+| 15 | Légende maritime | Missions commerciales et maritimes exceptionnelles |
+
+Chaque niveau doit nécessiter des points d'expérience gagnés grâce :
+- Aux missions terminées.
+- Aux livraisons réussies.
+- Aux contrats respectés.
+- Aux traversées longues.
+- Aux sauvetages.
+- Aux navigations prudentes.
+- Aux opérations commerciales importantes.
+
+La progression ne doit pas être uniquement basée sur l'argent.
+
+Débloquer progressivement :
+- De nouveaux bateaux.
+- De nouvelles destinations.
+- De nouvelles catégories de marchandises.
+- Des contrats plus importants.
+- Des équipements.
+- Des capacités de chargement supérieures.
+- Des missions de longue distance.
+
+Les niveaux avancés doivent présenter des difficultés plus importantes, mais rester accessibles avec une bonne préparation.
+
+# 5. NOUVEAU SYSTÈME DE MISSIONS COMMERCIALES
+
+Le commerce maritime doit devenir l'une des activités principales du jeu.
+
+Créer un système de clients qui commandent des marchandises depuis différents ports.
+
+Les clients peuvent être :
+- Des commerçants.
+- Des boutiques.
+- Des supermarchés.
+- Des pharmacies.
+- Des quincailleries.
+- Des entreprises de construction.
+- Des restaurateurs.
+- Des particuliers.
+- Des grossistes.
+
+Chaque client doit avoir un besoin, une quantité demandée, un lieu de livraison, une date limite éventuelle et une rémunération.
+
+## 5.1 Catégories de marchandises
+
+Créer un catalogue commercial organisé.
+
+**A. Produits alimentaires**
+- Riz.
+- Farine.
+- Sucre.
+- Huile.
+- Haricots.
+- Maïs.
+- Spaghetti.
+- Conserves.
+- Lait.
+- Eau potable.
+- Boissons.
+- Produits alimentaires divers.
+
+**B. Produits cosmétiques et d'hygiène**
+- Savon.
+- Shampooing.
+- Dentifrice.
+- Crème.
+- Parfum.
+- Déodorant.
+- Produits de beauté.
+- Produits d'hygiène.
+
+**C. Matériaux de construction**
+- Ciment.
+- Fer à béton.
+- Tôles.
+- Clous.
+- Tuyaux.
+- Peinture.
+- Carreaux.
+- Matériaux de plomberie.
+- Matériaux électriques.
+- Bois de construction.
+
+**D. Produits commerciaux et domestiques**
+- Vêtements.
+- Chaussures.
+- Fournitures scolaires.
+- Matériel informatique.
+- Pièces mécaniques.
+- Batteries.
+- Panneaux solaires.
+- Équipements ménagers.
+- Mobilier.
+
+**E. Produits agricoles et de pêche**
+- Poissons.
+- Charbon.
+- Produits agricoles.
+- Fruits.
+- Légumes.
+- Produits locaux.
+- Matériel de pêche.
+
+Chaque produit doit posséder :
+- Un nom.
+- Une catégorie.
+- Une icône ou une représentation visuelle.
+- Un poids.
+- Un volume.
+- Une valeur commerciale.
+- Une quantité disponible.
+- Des conditions de transport si nécessaire.
+
+Le poids et le volume doivent influencer la capacité de chargement et le choix du bateau.
+
+# 6. SYSTÈME DE COMMANDES ET DE CLIENTS
+
+Créer un véritable tableau de commandes.
+
+Exemple :
+
+**COMMANDE COMMERCIALE — CLIENT : QUINCAILLERIE JEAN-ROBERT**
+
+- Départ : Port-de-Paix.
+- Destination : Basse-Terre, Île de la Tortue.
+- Produits : ciment, fer à béton, clous.
+- Quantité : 100 sacs de ciment, 40 barres de fer, 20 cartons de clous.
+- Poids total : calculé automatiquement.
+- Récompense : calculée selon le trajet, le poids, les risques et le délai.
+- Niveau requis : adapté à la mission.
+
+Autre exemple :
+
+**COMMANDE — CLIENT : SUPERMARCHÉ DU NORD**
+
+- Départ : Cap-Haïtien.
+- Destination : Basse-Terre.
+- Produits : riz, huile, farine, sucre, conserves et produits alimentaires.
+- Quantité : importante.
+- Type de bateau : gros bateau de transport recommandé.
+
+Le joueur doit pouvoir :
+- Consulter les commandes.
+- Accepter une mission.
+- Refuser une commande.
+- Vérifier le poids total.
+- Choisir son bateau.
+- Consulter le trajet.
+- Consulter la météo.
+- Calculer les dépenses et les bénéfices prévisionnels.
+
+Ne pas autoriser une mission si le bateau ne possède pas la capacité suffisante.
+
+# 7. EMBARQUEMENT VISUEL DES MARCHANDISES — PRIORITÉ ABSOLUE
+
+Je veux que le joueur voie réellement les marchandises être chargées dans son bateau avant le départ.
+
+Ne pas simplement afficher un chiffre indiquant que le bateau transporte 500 kg.
+
+Créer un véritable système visuel d'embarquement.
+
+## 7.1 Déroulement du chargement
+
+Lorsqu'une mission est acceptée :
+
+1. Le joueur rejoint la zone de chargement du port.
+2. Un responsable portuaire confirme la commande.
+3. Les marchandises apparaissent sur le quai.
+4. Les ouvriers ou personnages portuaires commencent le chargement.
+5. Les marchandises sont transportées vers le bateau.
+6. Les caisses, sacs, cartons, matériaux et autres produits apparaissent physiquement à bord.
+7. Le chargement est organisé selon le type de produit.
+8. Le responsable confirme la fin de l'opération.
+9. Le joueur reçoit l'autorisation de départ.
+
+Créer des animations adaptées :
+- Portage de sacs.
+- Transport de cartons.
+- Chargement de palettes.
+- Déplacement de marchandises.
+- Installation de matériaux de construction.
+- Organisation des marchandises dans la cale.
+
+Pour les petits bateaux, utiliser des animations et des modèles légers adaptés à leur taille.
+
+Pour les gros bateaux, représenter les palettes, les piles de sacs, les cartons et les matériaux correctement rangés.
+
+## 7.2 Montrer clairement le bateau chargé
+
+C'est une exigence fondamentale.
+
+Lorsque le bateau quitte le port, le joueur doit voir immédiatement qu'il transporte une cargaison.
+
+Exemples :
+- Un bateau chargé de ciment doit présenter des sacs de ciment visibles.
+- Un bateau chargé de riz doit présenter des sacs de riz.
+- Un bateau chargé de fer doit présenter des barres ou des paquets de fer attachés.
+- Un bateau chargé de produits cosmétiques doit présenter des cartons.
+- Un bateau chargé de marchandises diverses doit présenter des caisses et des palettes.
+
+La cargaison doit :
+- Être visible sur le bateau.
+- Respecter sa capacité.
+- Être positionnée de manière crédible.
+- Rester fixée pendant la navigation.
+- Réagir légèrement au mouvement du bateau.
+- Être déchargée à destination.
+
+Adapter le modèle de chargement à chaque type de bateau.
+
+Si le bateau est vide, il doit apparaître visuellement vide.
+
+Si le bateau est à moitié chargé, il doit montrer une cargaison partielle.
+
+Si le bateau est chargé au maximum, la cargaison doit remplir la zone de stockage prévue sans traverser la coque ni flotter dans l'air.
+
+## 7.3 Poids et stabilité
+
+Le chargement doit modifier réellement le comportement du bateau.
+
+Calculer :
+- Le poids total.
+- Le volume occupé.
+- Le centre de gravité.
+- La charge maximale autorisée.
+- La répartition avant/arrière.
+- La stabilité.
+- La vitesse maximale adaptée.
+
+Une surcharge doit présenter des conséquences :
+- Bateau plus lent.
+- Accélération réduite.
+- Plus grande difficulté de manœuvre.
+- Franc-bord réduit.
+- Stabilité diminuée.
+- Risque accru dans les vagues.
+
+Ne pas autoriser les chargements irréalistes.
+
+# 8. GROS BATEAUX ET TRANSPORT LONGUE DISTANCE
+
+Créer une nouvelle catégorie de gros bateaux commerciaux.
+
+Ces embarcations doivent être débloquées progressivement selon le niveau, l'argent, la réputation et les missions déjà réalisées.
+
+Prévoir différents modèles :
+- Grande chaloupe motorisée.
+- Bateau de transport commercial.
+- Bateau cargo côtier.
+- Bateau polyvalent de marchandises.
+- Bateau de transport lourd.
+- Grand navire de fret adapté aux routes maritimes longues, uniquement si la géographie et les ports du jeu le permettent.
+
+Chaque bateau doit avoir :
+- Un prix d'achat.
+- Une capacité maximale en poids.
+- Un volume de stockage.
+- Une vitesse.
+- Une consommation de carburant.
+- Une autonomie.
+- Un état mécanique.
+- Une résistance aux vagues.
+- Une capacité de passagers.
+- Une capacité de cargaison.
+
+Les gros bateaux ne doivent pas pouvoir accoster dans les petits débarcadères.
+
+Ils doivent utiliser les ports adaptés à leur taille et à leur tirant d'eau.
+
+Créer des contraintes réalistes d'accès, de profondeur et de manœuvre.
+
+# 9. GRANDES MISSIONS COMMERCIALES
+
+Créer des contrats de transport importants pour les bateaux de grande capacité.
+
+Exemples :
+
+**MISSION 1 — APPROVISIONNEMENT DE BASSE-TERRE**
+
+Départ : Port-de-Paix.
+
+Destination : Basse-Terre, Île de la Tortue.
+
+Cargaison :
+- 200 sacs de riz.
+- 100 cartons d'huile.
+- 80 cartons de farine.
+- 50 cartons de conserves.
+
+Objectif : ravitailler plusieurs commerçants de l'île.
+
+**MISSION 2 — MATÉRIAUX DE CONSTRUCTION**
+
+Départ : Cap-Haïtien.
+
+Destination : Port-de-Paix, puis Basse-Terre si le bateau et les installations permettent la poursuite de la livraison.
+
+Cargaison :
+- Ciment.
+- Fer à béton.
+- Tôles.
+- Tuyaux.
+- Matériaux électriques.
+
+**MISSION 3 — COMMERCE COSMÉTIQUE**
+
+Départ : Cap-Haïtien.
+
+Destination : plusieurs clients de la côte du Nord-Ouest.
+
+Cargaison :
+- Produits cosmétiques.
+- Savons.
+- Parfums.
+- Produits d'hygiène.
+
+**MISSION 4 — GROS CONTRAT COMMERCIAL**
+
+Départ : Môle-Saint-Nicolas.
+
+Destination : Port-de-Paix.
+
+Cargaison importante de produits alimentaires et de marchandises diverses.
+
+**MISSION 5 — APPROVISIONNEMENT LONGUE DISTANCE**
+
+Départ : Cap-Haïtien.
+
+Destination : Île de la Tortue.
+
+Objectif : transporter une importante cargaison pour plusieurs clients.
+
+Les missions doivent proposer plusieurs difficultés et rémunérations selon la distance, la quantité, le poids, le délai et le niveau de risque.
+
+Ces exemples servent à construire le système : les quantités, les récompenses et les itinéraires doivent être calculés selon les capacités réelles des bateaux du jeu.
+
+# 10. MISSIONS MULTI-CLIENTS ET LIVRAISONS
+
+Permettre aux gros bateaux de transporter des marchandises pour plusieurs clients dans une même traversée.
+
+Exemple :
+
+Un bateau quitte Cap-Haïtien avec :
+- Une commande pour Port-de-Paix.
+- Une commande pour Jean-Rabel.
+- Une commande pour Basse-Terre.
+- Une commande pour Pointe-Maçon.
+
+Le joueur doit suivre un itinéraire logique et décharger les marchandises à chaque destination.
+
+À chaque livraison :
+- Identifier le client.
+- Afficher la commande.
+- Décharger uniquement les marchandises correspondantes.
+- Mettre à jour la cargaison.
+- Calculer la rémunération.
+- Actualiser les objectifs de mission.
+
+Le joueur doit pouvoir consulter les marchandises encore présentes à bord.
+
+# 11. ÉCONOMIE ET GESTION DE L'ENTREPRISE MARITIME
+
+Faire évoluer le joueur vers une activité de transport maritime professionnelle.
+
+Prévoir :
+- Achat de marchandises.
+- Commandes de clients.
+- Contrats commerciaux.
+- Paiement des livraisons.
+- Carburant.
+- Frais portuaires.
+- Réparations.
+- Entretien des bateaux.
+- Salaires éventuels.
+- Assurance facultative.
+- Bénéfice net des missions.
+
+Créer un historique financier :
+- Recettes.
+- Dépenses.
+- Bénéfices.
+- Pertes.
+- Commandes terminées.
+- Commandes échouées.
+
+À partir des niveaux avancés, permettre au joueur d'acheter plusieurs bateaux et de développer une petite flotte commerciale.
+
+L'administration de la flotte ne doit pas retirer au joueur son plaisir de pilotage : il doit toujours pouvoir choisir le bateau qu'il souhaite conduire personnellement.
+
+# 12. RISQUES ET DIFFICULTÉS DES GRANDES TRAVERSÉES
+
+Les missions longues et les gros contrats doivent être plus exigeants.
+
+Intégrer :
+- Météo défavorable.
+- Houle importante.
+- Tempêtes.
+- Consommation élevée de carburant.
+- Pannes mécaniques.
+- Détérioration de la cargaison.
+- Mauvaise répartition du chargement.
+- Surcharge.
+- Collision.
+- Récifs et hauts-fonds.
+- Retards de livraison.
+- Difficultés d'accostage.
+- Urgences VHF.
+
+La mer doit réagir à la météo et le bateau chargé doit avoir un comportement différent du bateau vide.
+
+Les risques doivent être annoncés autant que possible avant le départ.
+
+Les grandes missions doivent exiger une bonne préparation : choix du bateau, carburant, équipements, chargement et itinéraire.
+
+Le joueur peut demander de l'aide à Wildin, Willy ou Dieudius en cas de difficulté, selon leur disponibilité et leur position.
+
+# 13. REFONTE DES CARTES ET DU GUIDAGE MARITIME
+
+Créer une carte maritime claire montrant :
+- L'Île de la Tortue.
+- Ses 20 points d'embarquement.
+- Les ports de la Grande Terre.
+- Les routes maritimes.
+- La position du joueur.
+- Les bateaux NPC.
+- Les zones dangereuses.
+- Les destinations commerciales.
+
+Afficher les noms des lieux de manière lisible.
+
+Lorsqu'une mission est acceptée, montrer clairement :
+- Le point de départ.
+- Le point de chargement.
+- La route recommandée.
+- Les escales.
+- Le point de livraison.
+- La zone d'accostage.
+
+Les routes doivent être calculées en respectant les obstacles géographiques.
+
+Ne pas faire traverser la terre aux bateaux.
+
+Ne pas placer les ports de l'Île de la Tortue sur la côte nord par erreur : les 20 points définis dans ce prompt sont sur le côté sud faisant face à la Grande Terre.
+
+# 14. INTERFACE DU JOUEUR ET VERSION MOBILE
+
+Conserver une interface simple et moderne.
+
+Pendant une mission commerciale, afficher prioritairement :
+- Nom du capitaine.
+- Nom du bateau.
+- Destination.
+- Distance restante.
+- Vitesse.
+- Carburant.
+- État du bateau.
+- Poids de la cargaison.
+- Progression des livraisons.
+- Prochaine instruction.
+
+Sur téléphone :
+- Mode paysage recommandé.
+- Vue dégagée sur le bateau et la mer.
+- Joystick tactile à gauche.
+- Commandes à droite.
+- Informations secondaires repliables.
+- Bouton carte facilement accessible.
+- Indication claire de la prochaine destination.
+
+La cargaison doit être visible dans la vue 3D, pas seulement dans un menu.
+
+Optimiser les modèles 3D des marchandises et des bateaux pour Android.
+
+# 15. ARCHITECTURE TECHNIQUE
+
+Adapter les noms à l'architecture actuelle et réutiliser les systèmes déjà fonctionnels.
+
+Créer ou améliorer des modules spécialisés :
+
+- `IslandPortsManager.js` : organisation des 20 points d'embarquement.
+- `MainlandPortsManager.js` : ports et zones maritimes de la Grande Terre.
+- `MaritimeRouteManager.js` : calcul des itinéraires.
+- `CommercialMissionManager.js` : contrats et commandes.
+- `CargoManager.js` : marchandises, poids et volume.
+- `CargoVisualSystem.js` : représentation physique des marchandises.
+- `LoadingSystem.js` : chargement et déchargement.
+- `BoatFleetManager.js` : gestion des bateaux.
+- `CareerProgression.js` : niveaux et déblocages.
+- `MaritimeEconomy.js` : recettes, dépenses et bénéfices.
+- `DockingManager.js` : accostage et zones portuaires.
+
+Ne pas créer des doublons si des modules équivalents existent déjà.
+
+Utiliser des données structurées pour les ports, bateaux, marchandises, clients, commandes et itinéraires.
+
+Chaque point géographique doit posséder des coordonnées vérifiées ou être explicitement marqué comme provisoire. Ne jamais inventer des coordonnées en les présentant comme réelles.
+
+# 16. SAUVEGARDE ET CONTINUITÉ
+
+Sauvegarder :
+- Le profil du capitaine.
+- Le niveau et l'expérience.
+- L'argent.
+- Les bateaux possédés.
+- L'état des bateaux.
+- Les marchandises transportées.
+- Les missions actives.
+- Les commandes acceptées.
+- Les livraisons déjà réalisées.
+- Les contrats et l'historique financier.
+
+Si le joueur quitte le jeu pendant une mission, il doit pouvoir reprendre sa partie sans perdre sa cargaison ni son avancement.
+
+Mettre en place une migration des anciennes sauvegardes LocalStorage sans supprimer les données existantes.
+
+Prévoir l'exportation et l'importation des sauvegardes si cette fonctionnalité existe déjà.
+
+# 17. PLAN D'EXÉCUTION OBLIGATOIRE
+
+Ne pas tenter de développer toutes les fonctionnalités en un seul bloc sans vérifier leur fonctionnement.
+
+Procéder par étapes :
+
+**Phase 1 — Audit et sauvegarde**
+- Examiner le projet.
+- Vérifier la carte actuelle.
+- Identifier les systèmes de ports, missions, bateaux et sauvegardes.
+- Créer une sauvegarde.
+
+**Phase 2 — Géographie maritime**
+- Intégrer les 20 points de l'Île de la Tortue.
+- Ajouter les 12 destinations de la Grande Terre.
+- Vérifier l'ordre et les coordonnées.
+- Organiser les catégories de ports.
+
+**Phase 3 — Réseau commercial**
+- Créer les clients.
+- Créer le catalogue des marchandises.
+- Créer les commandes et contrats.
+- Définir les niveaux et les missions.
+
+**Phase 4 — Bateaux et cargaisons**
+- Ajouter les gros bateaux.
+- Définir leurs capacités.
+- Développer le chargement visuel.
+- Développer le déchargement.
+- Relier le poids à la physique du bateau.
+
+**Phase 5 — Grandes missions**
+- Ajouter les contrats longue distance.
+- Créer les livraisons multi-clients.
+- Ajouter les calculs de coûts et bénéfices.
+- Tester les itinéraires.
+
+**Phase 6 — Risques et progression**
+- Ajouter les difficultés adaptées aux niveaux.
+- Tester les risques.
+- Relier les récompenses aux performances.
+- Vérifier les secours et les événements VHF.
+
+**Phase 7 — Mobile et optimisation**
+- Tester les interfaces sur téléphone.
+- Optimiser les chargements 3D.
+- Contrôler les performances.
+- Corriger les problèmes tactiles.
+
+**Phase 8 — Validation finale**
+- Tester les anciennes sauvegardes.
+- Tester les missions.
+- Tester les chargements et livraisons.
+- Tester les grands bateaux.
+- Vérifier l'ensemble des fonctionnalités existantes.
+
+# 18. TESTS OBLIGATOIRES
+
+Le projet ne sera pas considéré comme terminé sans les tests suivants :
+
+1. Le joueur peut commencer à Basse-Terre.
+2. Les 20 points de la côte sud de l'Île de la Tortue sont présents dans le bon ordre.
+3. Les 12 destinations de la Grande Terre sont accessibles selon les routes validées.
+4. Une petite chaloupe peut effectuer une mission locale.
+5. Un bateau moyen peut transporter une cargaison moyenne.
+6. Un gros bateau peut effectuer une mission longue distance.
+7. Le système refuse une cargaison supérieure à la capacité du bateau.
+8. Les marchandises apparaissent réellement sur le bateau.
+9. Le bateau chargé est visuellement différent du bateau vide.
+10. Le poids de la cargaison influence la navigation.
+11. Les marchandises sont déchargées au bon endroit.
+12. Les commandes multi-clients sont correctement suivies.
+13. Les paiements et les dépenses sont calculés.
+14. Le joueur peut débloquer les 15 niveaux.
+15. Les missions avancées sont plus difficiles.
+16. Les risques maritimes restent cohérents.
+17. Les sauvegardes conservent les missions et les cargaisons.
+18. Les contrôles mobiles restent fonctionnels.
+19. Le jeu reste fluide sur Android.
+20. Les fonctionnalités précédentes n'ont pas été supprimées.
+
+# 19. RÉSULTAT FINAL ATTENDU
+
+Je veux que TÒTINAV devienne une simulation maritime commerciale haïtienne dans laquelle :
+
+- Le joueur commence avec un petit bateau.
+- Il inscrit son nom et construit sa carrière.
+- Il découvre les 20 points d'embarquement de l'Île de la Tortue.
+- Il navigue vers les ports et destinations de la Grande Terre.
+- Il reçoit des commandes de clients.
+- Il transporte de véritables marchandises.
+- Il voit les ouvriers charger son bateau.
+- Il voit son bateau chargé lorsqu'il quitte le port.
+- Il pilote personnellement son embarcation.
+- Il livre les marchandises aux clients.
+- Il gagne de l'argent et de l'expérience.
+- Il débloque des bateaux de plus en plus grands.
+- Il accepte des contrats de plus en plus importants.
+- Il peut effectuer des traversées jusqu'au Cap-Haïtien.
+- Il assume les risques des longues traversées.
+
+**CONSIGNE FINALE :**
+
+Ne te contente pas d'ajouter des menus et des chiffres. Les ports, les marchandises, les bateaux, les chargements, les livraisons et les déplacements doivent exister réellement dans le monde 3D.
+
+Le résultat doit être un jeu jouable, cohérent, organisé et agréable sur téléphone comme sur ordinateur.
+
+La priorité de développement est l'Île de la Tortue et ses relations commerciales avec la Grande Terre.
+
+**TÒTINAV doit permettre au joueur de vivre une véritable carrière de capitaine et de transporteur maritime en Haïti.**
