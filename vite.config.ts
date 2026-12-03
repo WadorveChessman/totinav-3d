@@ -16,7 +16,7 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: './',
-          name: 'TÒTINAV 6.6.6 — Wout Lanmè Tòti a',
+          name: 'TÒTINAV 6.6.6 — Wout Lanmè Latòti a',
           short_name: 'TÒTINAV',
           description: 'Simulation maritime 3D haïtienne entre l’Île de la Tortue et la Grande Terre.',
           theme_color: '#092338',
